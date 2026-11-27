@@ -1,0 +1,98 @@
+name: DPRO CLINIC SHUTTLE DEMO R1
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/dpro-clinic-shuttle-demo-r1.yml']
+permissions:
+  contents: write
+  pages: write
+concurrency:
+  group: dpro-clinic-shuttle-demo-r1
+  cancel-in-progress: false
+jobs:
+  repair:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install QA tools
+        run: |
+          python -m pip install beautifulsoup4 playwright==1.57.0 
+          python -m playwright install --with-deps chromium
+          sudo apt-get update -qq
+          sudo apt-get install -y fonts-noto-cjk
+      - name: Patch and verify
+        run: |
+          python - <<'PYCODE'
+          NAV_PAYLOAD="(() => {\n  'use strict';\n  const c=window.DPRO_SHUTTLE_CONFIG||{}, q=new URLSearchParams(location.search);\n  if(c.environment!=='demo'||c.facilityCode!=='dpro_clinic_shuttle_demo'||q.get('demo')!=='1'||q.get('mock')==='1'||q.get('preview')==='1'||q.get('embed_demo')==='1')return;\n  function start(){\n    if(document.getElementById('clinic-demo-nav-r1'))return;\n    const nav=document.createElement('nav');nav.id='clinic-demo-nav-r1';nav.setAttribute('aria-label','公開DEMOの役割切り替え');\n    const label=document.createElement('strong');label.textContent='公開DEMO｜架空データ専用';nav.append(label);\n    for(const [p,n] of [['index.html','役割一覧'],['member.html','患者・ご家族'],['owner.html','管理・配車PC'],['owner-ipad.html','受付iPad'],['staff.html','運転員・添乗員']]){const a=document.createElement('a');a.href=p+'?demo=1';a.textContent=n;if(location.pathname.endsWith('/'+p))a.setAttribute('aria-current','page');nav.append(a)}\n    const note=document.createElement('span');note.textContent='実在する患者情報は入力しないでください。';nav.append(note);\n    document.body.prepend(nav);\n    const css=document.createElement('style');css.textContent='#clinic-demo-nav-r1{position:relative;z-index:4;display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:10px 12px;background:#eaf7f2;color:#163d32;border-bottom:1px solid #b8dacc;font:600 13px/1.4 system-ui,sans-serif}#clinic-demo-nav-r1 strong,#clinic-demo-nav-r1 span{display:block}#clinic-demo-nav-r1 a{padding:9px 10px;min-height:38px;background:white;border:1px solid #b8dacc;border-radius:8px;color:#135b48;text-decoration:none}#clinic-demo-nav-r1 a[aria-current=page]{background:#0f766e;color:white}#clinic-demo-nav-r1 span{font-size:12px;width:100%}';document.head.append(css);\n  }\n  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start,{once:true});else start();\n})();"
+          from pathlib import Path
+          import re,json,threading,http.server,functools,subprocess,hashlib
+          from bs4 import BeautifulSoup
+          from playwright.sync_api import sync_playwright
+          root=Path.cwd();qa=Path('/tmp/clinic-demo-qa');qa.mkdir(exist_ok=True)
+          locked=['config.js','shuttle.js','staff.js','member.js','worker.js','wrangler.jsonc','FINAL_LOCK.txt','preview-bootstrap.js']
+          before={p:hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in locked}
+          assert 'environment: "demo"' in Path('config.js').read_text() and 'facilityCode: "dpro_clinic_shuttle_demo"' in Path('config.js').read_text()
+          assert 'demo.driver' in Path('staff.js').read_text() and '5678' in Path('staff.js').read_text()
+          for file in ['index.html','demo-guide.html']:
+              p=Path(file);s=p.read_text();assert 'demo.dispatcher' in s or 'demo.driver' in s
+              # Keep the dispatcher credential as a distinct role; the staff page defaults to the driver.
+              if file=='index.html':
+                  s=s.replace('<code id="staff-login">demo.dispatcher</code>','<code id="staff-login">demo.driver</code>').replace('<h3>スタッフ</h3>','<h3>運転員・添乗員（DEMO）</h3>')
+                  s=s.replace('<p>各カードを押すと、対象画面を新しいページで開きます。</p>','<p>管理コード1234・家族番号DEMO-G01／PIN 0301・運転員ID demo.driver／PIN 5678。各画面は既存の認証で開きます。配車担当は demo.dispatcher を使用します。</p>')
+                  s=s.replace('<a class="primary-link" data-page="staff.html" href="staff.html">スタッフ画面を開く</a>','<a class="primary-link" data-page="staff.html" href="staff.html">運転員画面を開く</a>')
+              else:
+                  s=s.replace('staff demo.dispatcher・PIN 5678','運転員 demo.driver・PIN 5678').replace('ログインID demo.dispatcher / PIN 5678','運転員ID demo.driver / PIN 5678').replace('スタッフデモ：</b>','運転員デモ：</b>')
+              p.write_text(s)
+          for file in ['owner.html','owner-ipad.html','staff.html','member.html']:
+              p=Path(file);s=p.read_text();assert '</head>' in s
+              if 'clinic-demo-nav-r1.js' not in s:s=s.replace('</head>','  <script src="clinic-demo-nav-r1.js" defer></script>\n  </head>',1)
+              p.write_text(s)
+          Path('clinic-demo-nav-r1.js').write_text(NAV_PAYLOAD)
+          subprocess.run(['node','--check','clinic-demo-nav-r1.js'],check=True)
+          assert before=={p:hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in locked}
+          server=http.server.ThreadingHTTPServer(('127.0.0.1',0),functools.partial(http.server.SimpleHTTPRequestHandler,directory=str(root)));threading.Thread(target=server.serve_forever,daemon=True).start();local=f'http://127.0.0.1:{server.server_port}/';checks=[];external=[]
+          with sync_playwright() as pw:
+              browser=pw.chromium.launch(args=['--no-sandbox']);ctx=browser.new_context();
+              def route(r):
+                  if r.request.url.startswith(local):r.continue_()
+                  else:external.append({'method':r.request.method,'url':r.request.url});r.abort()
+              ctx.route('**/*',route)
+              for width in [390,1440]:
+                  page=ctx.new_page(viewport={'width':width,'height':900}) if False else ctx.new_page();page.set_viewport_size({'width':width,'height':900});page.goto(local+'index.html?demo=1');page.locator('#demo-section').wait_for();assert page.locator('#staff-login').inner_text()=='demo.driver'
+                  for p in ['owner.html','owner-ipad.html','staff.html','member.html']:
+                      a=page.locator(f'[data-page="{p}"]');assert 'demo=1' in a.get_attribute('href')
+                  checks.append(['portal',width,'PASS']);page.goto(local+'demo-guide.html');assert 'demo.driver' in page.locator('body').inner_text();checks.append(['guide',width,'PASS'])
+                  for p,selector,fields in [('owner.html','#login-form',{'#management-code':'1234'}),('owner-ipad.html','#login-form',{'#management-code':'1234'}),('staff.html','#staff-login-form',{'#login-id':'demo.driver','#staff-pin':'5678'}),('member.html','#member-demo-login',{'#demo-guardian-code':'DEMO-G01','#demo-member-pin':'0301'})]:
+                      page.goto(local+p+'?demo=1');page.locator(selector).wait_for(timeout=15000);page.locator('#clinic-demo-nav-r1').wait_for();assert page.locator('#clinic-demo-nav-r1 a').count()==5
+                      for sel,val in fields.items():assert page.locator(sel).input_value()==val,(p,sel)
+                      assert page.locator('#clinic-demo-nav-r1').evaluate('(e)=>e.scrollWidth<=e.clientWidth+1');checks.append([p,width,'login and demo nav PASS']);page.screenshot(path=str(qa/f'{p}-{width}.png'))
+                      page.goto(local+p);assert page.locator('#clinic-demo-nav-r1').count()==0;checks.append([p,width,'normal mode no new nav PASS'])
+                  page.close()
+              browser.close()
+          assert not [x for x in external if x['method'] not in ('GET','HEAD')],external
+          server.shutdown();result={'checks':checks,'blocked_external_requests':external,'production_mutations':0,'locked_files_unchanged':locked,'real_auth_tested':False};(qa/'RESULT.json').write_text(json.dumps(result,ensure_ascii=False,indent=2));print(json.dumps(result,ensure_ascii=False))
+          PYCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dpro-clinic-shuttle-demo-r1-evidence
+          path: /tmp/clinic-demo-qa/
+          if-no-files-found: warn
+      - name: Commit verified files only
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- index.html demo-guide.html owner.html owner-ipad.html staff.html member.html clinic-demo-nav-r1.js
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m 'DPRO CLINIC SHUTTLE DEMO R1'
+          git push origin HEAD:main
+      - name: Request Pages build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds"
