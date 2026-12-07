@@ -6,6 +6,9 @@
   const modalRoot = document.getElementById("modal-root");
   const toastRegion = document.getElementById("toast-region");
   const query = new URLSearchParams(window.location.search);
+  if(config.environment==="demo"&&config.facilityCode==="dpro_clinic_shuttle_demo"&&query.get("mock")!=="1"&&query.get("preview")!=="1"&&query.get("embed_demo")!=="1"&&/\/owner(?:-ipad)?\.html$/.test(location.pathname)){
+    const note=document.createElement("p");note.setAttribute("role","note");note.style.cssText="padding:10px 14px;background:#effaf5;color:#164536;border:1px solid #b9dfd1;border-radius:8px;line-height:1.6;margin:10px";note.textContent="公開DEMOは閲覧専用です。予約登録・運行変更・保存・通知送信・初期化はできません。実在する患者情報は入力しないでください。";app.before(note);
+  }
   const mockMode = query.get("mock") === "1";
   const demoMode =
     query.get("demo") === "1" || config.environment === "demo";
@@ -1073,6 +1076,7 @@
       state.loginMode = mode;
       state.facility = result.facility;
       saveSession();
+      r9SelectInitialSection();
       renderShell();
       await loadActiveSection();
       showToast("送迎管理画面へログインしました。");
@@ -1081,6 +1085,15 @@
     } finally {
       setBusy(submit, false);
     }
+  }
+
+  function r9SelectInitialSection() {
+    if (mockMode || query.get("preview")==="1" || query.get("embed_demo")==="1" || query.get("demo")!=="1" || config.environment!=="demo" || config.facilityCode!=="dpro_clinic_shuttle_demo" || state.facility?.facilityCode!=="dpro_clinic_shuttle_demo" || state.facility.environment!=="demo" || state.role!=="admin" || state.loginMode!=="admin") return;
+    if(query.getAll("view").length!==1)return;
+    const view=query.get("view");
+    if(view===null)return;
+    const allowed=["today","riders","families","schedules","reservations","resources","changes","contacts","settings"];
+    state.activeSection=allowed.includes(view)?view:"today";
   }
 
   function navigationButton(key, mobile = false) {
@@ -4298,6 +4311,7 @@
       return;
     }
     if (restoreSession()) {
+      r9SelectInitialSection();
       renderShell();
       loadActiveSection();
     } else {
