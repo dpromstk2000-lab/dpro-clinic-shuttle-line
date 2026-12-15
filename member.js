@@ -460,7 +460,7 @@ function shell(content, session = null) {
         </div>
       </header>
       <main class="member-main">${content}</main>
-      <footer class="member-footer">DPRO 診療所送迎予約　${escapeHtml(runtimeConfig.version || "SHUTTLE-7")}</footer>
+      <footer class="member-footer">DPRO 診療所送迎予約　${escapeHtml(runtimeConfig.version || "SHUTTLE-7")} ${session ? `<button type="button" class="cs-entry" data-cs-support data-role="guardian" data-facility="${escapeHtml(session.facility?.facilityCode || "")}" data-environment="${escapeHtml(session.facility?.environment || "")}">操作サポート</button>` : ""}</footer>
     </div>`;
 }
 
@@ -680,6 +680,7 @@ async function renderHome(app, session, selectedDate = jstDateString()) {
       { token: session.token }
     );
     renderHomeData(app, session, result);
+    if (!["mock", "preview", "embed_demo"].some(k => new URLSearchParams(location.search).get(k) === "1")) app.querySelector("[data-cs-support]")?.setAttribute("data-cs-verified", "1");
   } catch (error) {
     if (error.status === 401 || error.status === 403) {
       clearSession();

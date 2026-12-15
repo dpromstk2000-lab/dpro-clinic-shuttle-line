@@ -1139,6 +1139,7 @@
               </span>
               <span aria-hidden="true">⌄</span>
             </button>
+            <button type="button" class="cs-entry" data-cs-support data-role="${escapeHtml(state.role || "admin")}" data-facility="${escapeHtml(state.facility?.facilityCode || "")}" data-environment="${escapeHtml(state.facility?.environment || "")}">操作サポート</button>
           </div>
         </aside>
         <button type="button" class="drawer-overlay" data-action="close-menu" aria-label="メニューを閉じる"></button>
@@ -1415,6 +1416,7 @@
       } else if (state.activeSection === "system") {
         renderSystem();
       }
+      if (state.activeSection !== "system" && !mockMode) document.querySelector("[data-cs-support]")?.setAttribute("data-cs-verified", "1");
     } catch (error) {
       renderSectionError(error);
     } finally {
@@ -2539,8 +2541,6 @@
           <div class="record-line"><span class="record-label">画面版</span><span class="record-value">${escapeHtml(config.version || "SHUTTLE-7")}</span></div>
         </div>`,
       footer: `
-        <a class="button button-secondary" href="owner.html?tutorial=replay">操作ガイドをもう一度見る</a>
-        <a class="button button-secondary" href="guide-center.html">ガイドセンター</a>
         <a class="button button-secondary" href="staff.html?serviceDate=${encodeURIComponent(state.serviceDate)}">現場スタッフ画面</a>
         <a class="button button-secondary" href="member.html?demo=1">家族デモ画面</a>
         <button type="button" class="button button-secondary" data-modal-close-button>閉じる</button>

@@ -669,6 +669,7 @@ function createStaffApplication() {
           </div>
           <div class="footer-actions">
             <a class="button button-secondary" href="owner.html">管理・配車画面</a>
+            <button type="button" class="cs-entry" data-cs-support data-role="${escapeHtml(state.role || "driver")}" data-facility="${escapeHtml(state.facility?.facilityCode || "")}" data-environment="${escapeHtml(state.facility?.environment || "")}">操作サポート</button>
           </div>
         </main>
       </div>`;
@@ -699,6 +700,7 @@ function createStaffApplication() {
       );
       state.runs = Array.isArray(result.runs) ? result.runs : [];
       renderRuns();
+      if (!mockMode) document.querySelector("[data-cs-support]")?.setAttribute("data-cs-verified", "1");
     } catch (error) {
       renderLoadError(error);
     } finally {
