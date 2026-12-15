@@ -30,12 +30,12 @@ window.DPRO_SHUTTLE_CONFIG = Object.freeze({
 
   const stylesheet = document.createElement("link");
   stylesheet.rel = "stylesheet";
-  stylesheet.href = "tutorial.css";
+  stylesheet.href = "clinic-support-r13c.css";
   stylesheet.dataset.dproTutorialLoader = "style";
   document.head.appendChild(stylesheet);
 
   const script = document.createElement("script");
-  script.src = "tutorial.js";
+  script.src = "clinic-support-r13c.js";
   script.defer = true;
   script.dataset.dproTutorialLoader = "script";
   document.head.appendChild(script);
