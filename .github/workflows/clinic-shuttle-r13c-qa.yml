@@ -1,0 +1,63 @@
+name: CLINIC SHUTTLE R13C isolated QA
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/clinic-shuttle-r13c-qa.yml'
+      - '.github/workflows/clinic-shuttle-r13c-patch.py'
+      - '.github/workflows/clinic-shuttle-r13c-browser-qa.py'
+permissions:
+  contents: write
+  pull-requests: write
+concurrency:
+  group: clinic-shuttle-r13c-qa
+  cancel-in-progress: false
+jobs:
+  qa:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      QA_OUT: ${{ runner.temp }}/r13c-clinic-evidence
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify baseline and apply candidate locally
+        run: |
+          mkdir -p "$QA_OUT"
+          python .github/workflows/clinic-shuttle-r13c-patch.py | tee "$QA_OUT/patch.log"
+          git diff --check
+          for f in clinic-support-data.js clinic-support-docs.js clinic-support-r13c.js config.js member.js shuttle.js staff.js; do node --check "$f"; done
+      - name: Prepare isolated Chromium
+        run: |
+          python -m pip install playwright pypdf
+          python -m playwright install --with-deps chromium
+          sudo apt-get update -qq
+          sudo apt-get install -y fonts-noto-cjk
+      - name: Run isolated support QA and capture PDFs
+        run: python .github/workflows/clinic-shuttle-r13c-browser-qa.py all
+      - name: Save candidate branch only (never merge or deploy)
+        run: |
+          branch="r13c-clinic-support-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- clinic-support-data.js clinic-support-docs.css clinic-support-docs.js clinic-support-print.html clinic-support-r13c.css clinic-support-r13c.js config.js guide-center.html index.html member.html member.js owner-ipad.html owner.html shuttle.js staff.html staff.js
+          git diff --cached --check
+          git commit -m 'CLINIC_SHUTTLE R13C isolated QA candidate'
+          git push origin "HEAD:refs/heads/$branch"
+          echo "BRANCH=$branch" >> "$GITHUB_ENV"
+          echo "Candidate only: https://github.com/${GITHUB_REPOSITORY}/compare/main...$branch?expand=1" >> "$GITHUB_STEP_SUMMARY"
+      - name: Open review PR (no automatic merge)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh pr create --base main --head "$BRANCH" --title 'CLINIC_SHUTTLE R13C: operation support' --body 'Isolated browser gate passed. Real authentication, published demo, full QA47/L1-L5 remain subject to review. No Worker or DB changes. Do not merge until remaining pre-publication review is complete.'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: clinic-shuttle-r13c-evidence
+          path: ${{ env.QA_OUT }}
+          if-no-files-found: warn
