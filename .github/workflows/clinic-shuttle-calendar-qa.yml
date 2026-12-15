@@ -1,0 +1,69 @@
+name: CLINIC SHUTTLE day week month calendar isolated QA
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/clinic-shuttle-calendar-qa.yml'
+      - '.github/workflows/clinic-shuttle-calendar-patch.py'
+      - '.github/workflows/clinic-shuttle-calendar-browser-qa.py'
+permissions:
+  contents: write
+concurrency:
+  group: clinic-shuttle-calendar-qa
+  cancel-in-progress: false
+jobs:
+  qa:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Initialize evidence directory
+        run: echo "QA_OUT=$RUNNER_TEMP/clinic-calendar-evidence" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify baseline and apply UI candidate only
+        run: |
+          set -euo pipefail
+          mkdir -p "$QA_OUT"
+          python .github/workflows/clinic-shuttle-calendar-patch.py | tee "$QA_OUT/calendar-patch.log"
+          git diff --check
+          for f in shuttle.js clinic-support-data.js clinic-support-r13c.js; do node --check "$f"; done
+          python - <<'PYVERIFY'
+          import json, subprocess
+          expected=set(json.load(open(__import__('os').environ['QA_OUT']+'/calendar-source-manifest.json'))['changed'])
+          actual=set(subprocess.check_output(['git','diff','--name-only'],text=True).splitlines())
+          assert actual==expected,(actual,expected)
+          PYVERIFY
+      - name: Prepare isolated Chromium
+        run: |
+          python -m pip install playwright pypdf
+          python -m playwright install --with-deps chromium
+          sudo apt-get update -qq
+          sudo apt-get install -y fonts-noto-cjk
+      - name: R13C regression QA 42 checks and 12 PDFs
+        run: python .github/workflows/clinic-shuttle-r13c-browser-qa.py all
+      - name: Dashboard and calendar QA (10 additional cases)
+        run: python .github/workflows/clinic-shuttle-brush-browser-qa.py
+      - name: Day week month calendar QA (10 additional cases)
+        run: python .github/workflows/clinic-shuttle-calendar-browser-qa.py
+      - name: Save candidate branch only (no merge or deploy)
+        run: |
+          set -euo pipefail
+          branch="clinic-calendar-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- shuttle.js shuttle.css owner.html owner-ipad.html clinic-support-data.js clinic-support-r13c.js
+          git diff --cached --check
+          git commit -m 'CLINIC_SHUTTLE day week month calendar and regression QA candidate'
+          git push origin "HEAD:refs/heads/$branch"
+          echo "[Create review PR](https://github.com/${GITHUB_REPOSITORY}/compare/main...$branch?expand=1)" >> "$GITHUB_STEP_SUMMARY"
+          echo 'No automatic PR or merge. Real authentication and published demo checks remain pending.' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: clinic-calendar-evidence
+          path: ${{ env.QA_OUT }}
+          if-no-files-found: warn
