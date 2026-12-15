@@ -1,4 +1,4 @@
-import os,json,mimetypes,re,sys,traceback
+import os,json,mimetypes,re,sys,traceback,unicodedata
 from pathlib import Path
 from urllib.parse import urlparse,parse_qs
 from datetime import datetime
@@ -60,7 +60,7 @@ def test_docs(b,r):
  c=ctx(b,'none.html',r,1440,900);p=c.new_page();stage='guide initial'
  try:
   p.goto(BASE+'guide-center.html?role='+r);p.locator(f'#roles [data-role="{r}"][aria-pressed=true]').wait_for()
-  norm=lambda s:re.sub(r'\s+','',s or '')
+  norm=lambda s:re.sub(r'\s+','',unicodedata.normalize('NFKC',s or '').replace('‧','・').replace('·','・'))
   stage='desktop guide topics'
   topics=p.locator('#toc button').evaluate_all("els=>els.map(e=>({id:e.dataset.item,text:e.textContent}))")
   assert topics,(r,stage,'no topics')
@@ -76,7 +76,7 @@ def test_docs(b,r):
    assert p.locator('#mobile-topic').input_value()==o['id'],(r,stage,o,'selection mismatch')
    sizes=p.evaluate('({width:document.documentElement.scrollWidth,viewport:innerWidth})');assert sizes['width']<=sizes['viewport']+1,(r,stage,o,'overflow',sizes)
   stage='print initial'
-  p.set_viewport_size({'width':1440,'height':900});p.goto(BASE+'clinic-support-print.html?role='+r);p.locator('#manual h1').wait_for();p.evaluate('window.__print=0;window.print=()=>window.__print++')
+  p.set_viewport_size({'width':1440,'height':900});p.goto(BASE+'clinic-support-print.html?role='+r);p.locator('#manual h1').wait_for();p.evaluate('()=>{window.__print=0;window.print=()=>{window.__print++;};}');assert p.evaluate('window.__print')==0,(r,stage,'print counter initialization')
   for i,t in enumerate(['quick','detail'],1):
    stage='print click '+t
    p.locator('#'+t).click();assert p.evaluate('window.__print')==i,(r,stage,'print count',p.evaluate('window.__print'))
