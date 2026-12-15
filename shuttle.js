@@ -61,6 +61,9 @@
       icon: "▣",
       description: "本日の送迎便・変更依頼・注意事項をまとめて確認します"
     },
+    runs: {label:"運行予定",shortLabel:"運行",icon:"▰",description:"選択日の運行便・配車・担当を確認します"},
+    stops: {label:"送迎予定（乗降）",shortLabel:"乗降",icon:"♙",description:"選択日の患者別乗降予定と担当便を確認します"},
+    attention: {label:"注意事項",shortLabel:"注意",icon:"△",description:"施設全体の注意件数と関連業務を確認します"},
     riders: {
       label: "患者",
       shortLabel: "患者",
@@ -1175,11 +1178,11 @@
           <header class="topbar">
             <button type="button" class="menu-toggle" data-action="open-menu" aria-label="メニューを開く" aria-controls="sidebar">☰</button>
             <div class="page-heading">
-              <h1 id="page-title">${escapeHtml(sectionMeta[state.activeSection].label)}</h1>
+              <h1 id="page-title" tabindex="-1">${escapeHtml(sectionMeta[state.activeSection].label)}</h1>
               <p id="page-subtitle">${escapeHtml(sectionMeta[state.activeSection].description)}</p>
             </div>
             <div class="topbar-actions">
-              ${state.activeSection !== "today" ? '<button type="button" class="button button-secondary" data-action="show-section" data-section-target="today">⌂ ホームへ</button>' : ""}
+              ${state.activeSection !== "today" ? '<button type="button" class="button button-secondary dashboard-back" data-action="show-section" data-section-target="today">← ダッシュボードに戻る</button>' : ""}
               ${sampleMode ? '<a class="button button-secondary" href="'+escapeHtml(location.pathname.split("/").pop())+'?demo=1">通常DEMOへ戻る</a>' : isPublicDemo() ? '<a class="button button-secondary" href="index.html?demo=1">役割一覧</a>' : ""}
               <span class="facility-pill" title="${escapeHtml(facilityName)}">
                 <span aria-hidden="true">▦</span>
@@ -1410,9 +1413,13 @@
       await loadRiders("", false);
       renderRiders();
     } else if (action === "show-section") {
-      state.activeSection = actionButton.dataset.sectionTarget; returnFilter=false; document.body.classList.remove("sidebar-open");
+      const targetSection=actionButton.dataset.sectionTarget;
+      if (!Object.prototype.hasOwnProperty.call(sectionMeta,targetSection)) return;
+      state.activeSection = targetSection; returnFilter=false; document.body.classList.remove("sidebar-open");
       renderShell();
+      window.scrollTo(0,0);
       await loadActiveSection();
+      document.getElementById("page-title")?.focus({preventScroll:true});
     }
   }
 
@@ -1444,6 +1451,9 @@
         // Reservation access is independent of dashboard access; do not hide operations if it fails.
         try { await loadReservations(); state.data.reservationReadError=false; } catch (e) { state.data.reservations=[]; state.data.reservationReadError=true; calendarCounts.delete(state.serviceDate); calendarWeekRows.delete(state.serviceDate); if(e.status===401)throw e; }
         renderToday();
+      } else if (["runs","stops","attention"].includes(state.activeSection)) {
+        await loadDashboard();
+        renderDashboardDetail();
       } else if (state.activeSection === "riders") {
         await loadRiders("");
         renderRiders();
@@ -1618,6 +1628,7 @@
   }
   function dashboardReservations(){const rows=state.data.reservations||[],error=state.data.reservationReadError;const waiting=rows.filter(r=>r.reservationStatus==="return_ready");const pending=rows.filter(r=>r.reservationStatus==="pending");return `<section class="panel dashboard-reservations"><header class="panel-header"><div><h2 class="panel-title">選択日の送迎予約</h2><p class="panel-subtitle">${escapeHtml(formatDate(state.serviceDate,{year:true,weekday:true}))}</p></div></header><div class="dashboard-reservation-body">${error?'<p role="alert">予約情報を取得できませんでした。更新して再確認してください。</p>':`<div class="dash-counts"><div>予約（取消・却下除く）<strong>${countLabel(rows)}${rows.length>=200?'':'件'}</strong></div><div>確認待ち<strong>${rows.length>=200?"少なくとも ":""}${pending.length}件</strong></div><div>帰り便待ち<strong>${rows.length>=200?"少なくとも ":""}${waiting.length}件</strong></div></div><p>${rows.length>=200?'取得上限のため全件数は未確定です。':rows.length?'予約状況（最大5件、取消・却下を除く）':'この日の予約はありません。'}</p>${rows.length?`<ul class="dash-reservation-list">${rows.filter(r=>!['cancelled','rejected'].includes(r.reservationStatus)).slice(0,5).map(r=>`<li><strong>${escapeHtml(r.outboundRequestedTime?formatTime(r.outboundRequestedTime):r.returnRequestedTime?formatTime(r.returnRequestedTime):'診療終了後')}</strong><span>${escapeHtml(labels.tripType[r.tripType]||r.tripType||'送迎')}</span><span>${statusBadge(r.reservationStatus,labels.reservationStatus)}</span></li>`).join('')}</ul>`:''}`}<div class="action-row"><button type="button" class="button" data-action="show-section" data-section-target="reservations">予約一覧を開く</button><button type="button" class="button button-secondary" data-action="return-wait">帰り便待ちを見る</button></div></div></section>`;}
   function renderToday() {
+    if (["runs","stops","attention"].includes(state.activeSection)) { renderDashboardDetail(); return; }
     const dashboard = state.data.dashboard || {
       runCount: 0,
       riderStopCount: 0,
@@ -1648,10 +1659,10 @@
         </div>` : ""}
       ${isPublicDemo()?`<div class="info-strip"><div><strong>架空データで業務イメージを確認</strong><br>通常DEMOのデータが空でも、別の安全な閲覧モードで予約・配車を確認できます。</div><a class="button button-secondary" href="${escapeHtml(sampleURL())}">架空の運行例を見る</a></div>`:""}
       <section class="kpi-grid" aria-label="選択日の概要">
-        ${kpiCard("▰", "選択日の運行", dashboard.runCount, "便", "", "runs-focus")}
-        ${kpiCard("♙", "送迎予定（乗降）", dashboard.riderStopCount, "件", "", "runs-focus")}
+        ${kpiCard("▰", "選択日の運行", dashboard.runCount, "便", "", "show-section", "runs")}
+        ${kpiCard("♙", "送迎予定（乗降）", dashboard.riderStopCount, "件", "", "show-section", "stops")}
         ${kpiCard("▤", "変更依頼", dashboard.pendingChangeRequestCount, "件", "warning", "show-section", "changes")}
-        ${kpiCard("△", "注意（施設全体）", dashboard.openIncidentCount, "件", dashboard.emergencyIncidentCount > 0 ? "danger" : "warning", "attention-focus")}
+        ${kpiCard("△", "注意（施設全体）", dashboard.openIncidentCount, "件", dashboard.emergencyIncidentCount > 0 ? "danger" : "warning", "show-section", "attention")}
       </section>
       <div class="dashboard-calendar-layout">${calendarMarkup()}${dashboardReservations()}</div>
       ${dashboard.pendingChangeRequestCount > 0 || dashboard.openIncidentCount > 0 ? `
@@ -1685,6 +1696,23 @@
           <span class="kpi-link">詳細を見る ›</span>
         </div>
       </button>`;
+  }
+
+  function renderDashboardDetail() {
+    const d=state.data.dashboard || {}, runs=d.runs || [], section=state.activeSection;
+    const content=document.getElementById("main-content");
+    const date=escapeHtml(formatDate(state.serviceDate,{year:true,weekday:true}));
+    let body="";
+    if(section==="runs") {
+      const canOperate=state.loginMode==="staff" && !sampleMode;
+      body=`<section class="panel" id="clinic-runs" tabindex="-1"><header class="panel-header"><div><h2 class="panel-title">${date}の運行予定</h2><p class="panel-subtitle">車両・運転員・乗降状況。詳細から既存の配車・担当割当画面を開けます。</p></div><span class="status-badge status-active">${runs.length}便</span></header>${runs.length?renderRunsTable(runs):emptyState("▰","送迎便はまだありません","定期予定と選択日の便を確認してください。",'<button type="button" class="button button-secondary" data-action="show-section" data-section-target="schedules">定期予定を確認</button>')}</section><div class="action-row"><button type="button" class="button" data-action="generate-runs" ${canOperate?"":'disabled title="スタッフIDでログインしてください"'}>選択日の便を生成</button></div>`;
+    } else if(section==="stops") {
+      const rows=runs.flatMap(run=>(run.stops||[]).map(stop=>({run,stop}))).sort((a,b)=>String(a.stop.plannedPickupAt||a.run.scheduledStartAt||"").localeCompare(String(b.stop.plannedPickupAt||b.run.scheduledStartAt||"")));
+      body=`<section class="panel" id="clinic-stops"><header class="panel-header"><div><h2 class="panel-title">${date}の送迎予定（乗降）</h2><p class="panel-subtitle">乗降予定単位で表示します。同じ患者の複数便は別件です。</p></div><span class="status-badge status-active">${rows.length}件</span></header>${rows.length?`<div class="data-table-wrap"><table class="data-table"><thead><tr><th>予定時刻</th><th>患者</th><th>便・区分</th><th>状態</th><th>乗車場所</th><th>降車場所</th><th>操作</th></tr></thead><tbody>${rows.map(({run,stop})=>`<tr><td data-label="予定時刻">${escapeHtml(formatTime(stop.plannedPickupAt||run.scheduledStartAt))}</td><td class="cell-primary" data-label="患者"><span class="primary-cell">${escapeHtml(stop.rider?.fullName||"患者不明")}</span></td><td data-label="便・区分">${escapeHtml(run.runCode||"―")}・${escapeHtml(labels.serviceType[run.serviceType]||run.serviceType||"―")}</td><td data-label="状態">${statusBadge(stop.stopStatus,labels.stopStatus)}</td><td data-label="乗車場所">${escapeHtml(stop.pickupLocation?.locationName||"―")}</td><td data-label="降車場所">${escapeHtml(stop.dropoffLocation?.locationName||"―")}</td><td data-label="操作"><button type="button" class="row-button" data-action="run-detail" data-id="${escapeHtml(run.id)}">便の詳細</button></td></tr>`).join("")}</tbody></table></div>`:emptyState("♙","乗降予定はありません","選択日の運行便と送迎予約を確認してください。",'<button type="button" class="button button-secondary" data-action="show-section" data-section-target="reservations">送迎予約管理</button>')}</section>`;
+    } else {
+      body=`<section class="panel" id="clinic-attention"><header class="panel-header"><div><h2 class="panel-title">注意事項（施設全体）</h2><p class="panel-subtitle">選択日による絞り込みではありません。</p></div></header><div class="dashboard-reservation-body"><div class="dash-counts"><div>対応中の注意<strong>${Number(d.openIncidentCount||0)}件</strong></div><div>緊急<strong>${Number(d.emergencyIncidentCount||0)}件</strong></div></div><p>現行APIは注意事項の件数のみ取得できます。個別内容は運行便の備考・詳細と変更依頼をご確認ください。</p><div class="action-row"><button type="button" class="button" data-action="show-section" data-section-target="runs">運行予定・備考を確認</button><button type="button" class="button button-secondary" data-action="show-section" data-section-target="changes">変更依頼を確認</button></div></div></section>`;
+    }
+    content.innerHTML=`<section class="content-header"><div><h2 class="content-title">${escapeHtml(sectionMeta[section].label)}</h2><p class="content-description">${escapeHtml(sectionMeta[section].description)}</p></div></section>${body}`;
   }
 
   function renderRunsTable(runs) {
