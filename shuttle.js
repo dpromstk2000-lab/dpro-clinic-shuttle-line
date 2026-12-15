@@ -7,13 +7,20 @@
   const toastRegion = document.getElementById("toast-region");
   const query = new URLSearchParams(window.location.search);
   if(config.environment==="demo"&&config.facilityCode==="dpro_clinic_shuttle_demo"&&query.get("mock")!=="1"&&query.get("preview")!=="1"&&query.get("embed_demo")!=="1"&&/\/owner(?:-ipad)?\.html$/.test(location.pathname)){
-    const note=document.createElement("p");note.setAttribute("role","note");note.style.cssText="padding:10px 14px;background:#effaf5;color:#164536;border:1px solid #b9dfd1;border-radius:8px;line-height:1.6;margin:10px";note.textContent="公開DEMOは閲覧専用です。予約登録・運行変更・保存・通知送信・初期化はできません。実在する患者情報は入力しないでください。";app.before(note);
+    const note=document.createElement("p");note.id="clinic-demo-safety";note.setAttribute("role","note");note.style.cssText="padding:10px 14px;background:#effaf5;color:#164536;border:1px solid #b9dfd1;border-radius:8px;line-height:1.6;margin:10px";note.textContent="公開DEMOは閲覧専用です。予約登録・運行変更・保存・通知送信・初期化はできません。実在する患者情報は入力しないでください。";app.before(note);
   }
-  const mockMode = query.get("mock") === "1";
+  // Dedicated sample presentation: no real session, no network or storage mutation.
+  const sampleMode = query.get("sample") === "1" && query.get("demo") === "1" && config.environment === "demo" && config.facilityCode === "dpro_clinic_shuttle_demo" && /\/owner(?:-ipad)?\.html$/.test(location.pathname) && !["mock","preview","embed_demo"].some(k => query.get(k) === "1");
+  const mockMode = query.get("mock") === "1" || sampleMode;
+  let calendarMonth = null, returnFilter = false;
+  const calendarCounts = new Map();
+  const sampleURL = () => location.pathname.split("/").pop() + "?demo=1&sample=1";
+  const isPublicDemo = () => config.environment === "demo" && config.facilityCode === "dpro_clinic_shuttle_demo" && state.facility?.environment === "demo" && state.facility?.facilityCode === "dpro_clinic_shuttle_demo" && query.get("demo") === "1" && !mockMode;
+
   const demoMode =
     query.get("demo") === "1" || config.environment === "demo";
   const storageKey =
-    config.sessionStorageKey || "dpro_shuttle_session_v1";
+    sampleMode ? "dpro_clinic_sample_unused" : (config.sessionStorageKey || "dpro_shuttle_session_v1");
   const PHASE3_ADMIN_UI_R1 = true;
   const PHASE3B_CANCEL_REASON_UI_R1 = true;
 
@@ -48,8 +55,8 @@
 
   const sectionMeta = Object.freeze({
     today: {
-      label: "当日運行",
-      shortLabel: "当日",
+      label: "ダッシュボード",
+      shortLabel: "ホーム",
       icon: "▣",
       description: "本日の送迎便・変更依頼・注意事項をまとめて確認します"
     },
@@ -84,7 +91,7 @@
       description: "欠席・時間・乗降場所などの変更依頼を確認します"
     },
     reservations: {
-      label: "予約管理",
+      label: "送迎予約管理",
       shortLabel: "予約",
       icon: "◫",
       description: "送迎予約・電話代理受付・往復・帰り便待ちを管理します"
@@ -314,7 +321,8 @@
   }
 
   function clearSession() {
-    sessionStorage.removeItem(storageKey);
+    if (!sampleMode) sessionStorage.removeItem(storageKey);
+    calendarCounts.clear(); calendarMonth = null; returnFilter = false;
     state.token = null;
     state.role = null;
     state.loginMode = null;
@@ -463,6 +471,7 @@
   }
 
   async function api(path, options = {}) {
+    if (sampleMode && String(options.method || "GET").toUpperCase() !== "GET") throw new Error("架空データ閲覧モードでは登録・変更・送信はできません。");
     if (mockMode) return mockApi(path, options);
     const base = String(config.apiBaseUrl || "").replace(/\/+$/, "");
     if (!base.startsWith("https://")) {
@@ -742,6 +751,24 @@
       }
     ];
 
+    if (sampleMode) {
+      const sampleDay = new URL(path, "https://example.invalid").searchParams.get("serviceDate") || state.serviceDate;
+      const weekday = new Date(sampleDay + "T12:00:00Z").getUTCDay();
+      const active = weekday !== 0 && weekday !== 6;
+      const patients = sampleRiders.map((r,i)=>({...r,fullName:`デモ患者 ${"ABC"[i]}`,fullNameKana:"",phone:"",emergencyContactName:"",emergencyContactPhone:"",transportNotes:"架空の送迎情報"}));
+      const demoRuns = active ? runs.slice(0,3).map((r,i)=>({...r,serviceDate:sampleDay,runCode:["迎えA便","迎えB便","帰りA便"][i],serviceType:i===2?"dropoff":"pickup",runStatus:i===0?"in_progress":"planned",scheduledStartAt:sampleDay+"T"+["08:30","09:00","13:00"][i]+":00+09:00",scheduledEndAt:sampleDay+"T"+["09:00","09:30","13:30"][i]+":00+09:00",vehicle:i===2?null:{...vehicles[i],vehicleName:`デモ車両${i+1}`,plateNumber:""},assignments:i===2?[]:[{duty:"driver",staff:{...staff[1],fullName:"デモ運転員"}}],notes:"架空データ",stops:[{id:`sample-stop-${i}`,rider:patients[i],stopStatus:i===0?"en_route":"planned",plannedPickupAt:sampleDay+"T"+["08:30","09:00","13:00"][i]+":00+09:00"}]})) : [];
+      const sampleReservations=active?patients.map((p,i)=>({id:`sample-reservation-${i}`,riderId:p.id,serviceDate:sampleDay,sourceChannel:["web","phone_proxy","line"][i],tripType:i===2?"return_only":"round_trip",returnMode:i===2?"after_visit_ready":"fixed_time",outboundRequestedTime:i===2?null:["08:30","09:00"][i],returnRequestedTime:i===2?null:"13:30",reservationStatus:["confirmed","pending","return_ready"][i],clinicLocationId:locations[0].id,pickupLocationId:null,version:1})):[];
+      if(path.startsWith("/v1/dashboard/today"))return {ok:true,dashboard:{serviceDate:sampleDay,runCount:demoRuns.length,riderStopCount:demoRuns.reduce((n,r)=>n+r.stops.length,0),pendingChangeRequestCount:active?1:0,openIncidentCount:0,emergencyIncidentCount:0,runs:demoRuns}};
+      if(path.startsWith("/v1/reservations"))return {ok:true,reservations:sampleReservations,count:sampleReservations.length};
+      if(path.startsWith("/v1/riders"))return {ok:true,riders:patients,count:patients.length};
+      if(path.startsWith("/v1/change-requests"))return {ok:true,changeRequests:active?[{...changeRequests[0],serviceDate:sampleDay,requestedChanges:{reason:"架空の時間変更相談"}}]:[]};
+      if(path.startsWith("/v1/locations"))return {ok:true,locations:locations.map((l,i)=>({...l,locationName:i?"架空のお迎え先":"デモ診療所",addressLine1:""}))};
+      if(path.startsWith("/v1/guardians"))return {ok:true,guardians:guardians.map(g=>({...g,fullName:"デモ家族",phone:""}))};
+      if(path.startsWith("/v1/staff"))return {ok:true,staff:staff.map((v,i)=>({...v,fullName:i?"デモ運転員":"デモ配車担当",phone:""}))};
+      if(path.startsWith("/v1/vehicles"))return {ok:true,vehicles:vehicles.map((v,i)=>({...v,vehicleName:`デモ車両${i+1}`,plateNumber:""}))};
+      if(path.startsWith("/v1/settings"))return {ok:true,settings:{scheduleStepMinutes:30,businessStartTime:"07:00",businessEndTime:"20:00"}};
+      if(path.startsWith("/v1/contact-hub"))return {ok:true,contacts:[]};
+    }
     if (path === "/v1/auth/admin" || path === "/v1/auth/staff") {
       return Promise.resolve({
         ok: true,
@@ -1115,7 +1142,7 @@
     app.className = "";
     app.removeAttribute("aria-busy");
     app.innerHTML = `
-      ${mockMode ? '<div class="test-banner">画面検査用の表示データです。実データは変更しません。</div>' : ""}
+      ${!sampleMode && mockMode ? '<div class="test-banner">画面検査用の表示データです。実データは変更しません。</div>' : ""}
       <div class="app-shell">
         <aside class="sidebar" id="sidebar" aria-label="メインメニュー">
           <div class="sidebar-brand">
@@ -1134,8 +1161,8 @@
             <button type="button" class="account-card" data-action="account-menu">
               <span class="account-avatar" aria-hidden="true">●</span>
               <span>
-                <span class="account-name">${escapeHtml(labels.roles[state.role] || state.role || "管理者")}</span>
-                <span class="account-role">${escapeHtml(state.loginMode === "staff" ? "スタッフIDログイン" : "管理コードログイン")}</span>
+                <span class="account-name">${escapeHtml(sampleMode?"管理者（サンプル）":(labels.roles[state.role] || state.role || "管理者"))}</span>
+                <span class="account-role">${escapeHtml(sampleMode?"架空データ閲覧専用":(state.loginMode === "staff" ? "スタッフIDログイン" : "管理コードログイン"))}</span>
               </span>
               <span aria-hidden="true">⌄</span>
             </button>
@@ -1151,6 +1178,8 @@
               <p id="page-subtitle">${escapeHtml(sectionMeta[state.activeSection].description)}</p>
             </div>
             <div class="topbar-actions">
+              ${state.activeSection !== "today" ? '<button type="button" class="button button-secondary" data-action="show-section" data-section-target="today">⌂ ホームへ</button>' : ""}
+              ${sampleMode ? '<a class="button button-secondary" href="'+escapeHtml(location.pathname.split("/").pop())+'?demo=1">通常DEMOへ戻る</a>' : isPublicDemo() ? '<a class="button button-secondary" href="index.html?demo=1">役割一覧</a>' : ""}
               <span class="facility-pill" title="${escapeHtml(facilityName)}">
                 <span aria-hidden="true">▦</span>
                 <span>${escapeHtml(facilityName)}</span>
@@ -1168,11 +1197,13 @@
           <main id="main-content" class="content" tabindex="-1"></main>
         </div>
         <nav class="mobile-bottom-nav" aria-label="スマートフォンメニュー">
-          ${["today", "riders", "families", "schedules", "changes"]
+          ${["today", "reservations", "riders", "schedules", "changes"]
             .map((key) => navigationButton(key, true))
             .join("")}
         </nav>
       </div>`;
+    const safety = document.getElementById("clinic-demo-safety");
+    if (safety) { safety.textContent = sampleMode ? "架空データの閲覧モード｜実APIに接続せず、登録・変更・通知・共有初期化はできません。" : "公開DEMOは閲覧専用です。予約登録・運行変更・保存・通知送信・初期化はできません。実在する患者情報は入力しないでください。"; }
     bindShellEvents();
     renderLoading();
   }
@@ -1184,8 +1215,8 @@
     }
     document.getElementById("service-date")?.addEventListener("change", async (event) => {
       const value = event.target.value;
-      if (!value) return;
-      state.serviceDate = value;
+      if (!value || state.loading) { event.target.value=state.serviceDate; return; }
+      state.serviceDate = value; calendarMonth = value.slice(0,7);
       await loadActiveSection();
     });
   }
@@ -1204,8 +1235,9 @@
 
   async function handleDelegatedClick(event) {
     const sectionButton = event.target.closest("[data-section]");
+    if (state.loading && (sectionButton || event.target.closest("[data-action]"))) return;
     if (sectionButton) {
-      state.activeSection = sectionButton.dataset.section;
+      state.activeSection = sectionButton.dataset.section; returnFilter = false;
       document.body.classList.remove("sidebar-open");
       renderShell();
       await loadActiveSection();
@@ -1214,7 +1246,23 @@
     const actionButton = event.target.closest("[data-action]");
     if (!actionButton) return;
     const action = actionButton.dataset.action;
-    if (action === "open-menu") {
+    if (sampleMode && !["open-menu","close-menu","refresh","account-menu","logout","show-section","calendar-day","calendar-month","calendar-today","calendar-week","return-wait","runs-focus","attention-focus","run-detail","settings-tab","jump-schedule-day","jump-schedule-top","search-riders","show-all-riders","clear-rider-search"].includes(action)) { showToast("架空データの閲覧モードです。登録・変更・送信はできません。"); return; }
+    if (action === "calendar-day" || action === "calendar-today") {
+      const day=action === "calendar-today" ? jstDateString(new Date()) : actionButton.dataset.date;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return;
+      state.serviceDate=day; calendarMonth=day.slice(0,7); renderShell(); await loadActiveSection();
+    } else if (action === "calendar-month") {
+      const [y,m]=(calendarMonth||state.serviceDate.slice(0,7)).split("-").map(Number); const d=new Date(Date.UTC(y,m-1+Number(actionButton.dataset.delta),1));
+      if (!Number.isFinite(d.getTime()) || d.getUTCFullYear()<1900 || d.getUTCFullYear()>2100) return; calendarMonth=d.toISOString().slice(0,7); rerenderCalendar();
+    } else if (action === "calendar-week") {
+      await loadCalendarWeek(actionButton);
+    } else if (action === "return-wait") {
+      returnFilter=true; state.activeSection="reservations"; renderShell(); await loadActiveSection();
+    } else if (action === "runs-focus") {
+      const el=document.getElementById("clinic-runs"); el?.scrollIntoView({block:"start"}); el?.focus({preventScroll:true});
+    } else if (action === "attention-focus") {
+      const d=state.data.dashboard||{}; openModal({title:"対応中の注意事項",body:`<p>対応中の注意 ${Number(d.openIncidentCount||0)}件（施設全体）／緊急 ${Number(d.emergencyIncidentCount||0)}件。</p><p>注意事項の個別台帳は現行APIの対象外です。運行便の備考・詳細と変更依頼を確認してください。</p>`,footer:'<button type="button" class="button button-secondary" data-modal-close-button>閉じる</button>',onReady:dialog=>dialog.querySelector("[data-modal-close-button]")?.addEventListener("click",closeModal)});
+    } else if (action === "open-menu") {
       document.body.classList.add("sidebar-open");
     } else if (action === "close-menu") {
       document.body.classList.remove("sidebar-open");
@@ -1346,13 +1394,14 @@
       await loadRiders("", false);
       renderRiders();
     } else if (action === "show-section") {
-      state.activeSection = actionButton.dataset.sectionTarget;
+      state.activeSection = actionButton.dataset.sectionTarget; returnFilter=false; document.body.classList.remove("sidebar-open");
       renderShell();
       await loadActiveSection();
     }
   }
 
   async function logout() {
+    if (sampleMode) { location.assign(location.pathname+"?demo=1"); return; }
     try {
       if (state.token) {
         await api("/v1/auth/logout", {
@@ -1376,6 +1425,8 @@
     try {
       if (state.activeSection === "today") {
         await loadDashboard();
+        // Reservation access is independent of dashboard access; do not hide operations if it fails.
+        try { await loadReservations(); state.data.reservationReadError=false; } catch (e) { state.data.reservations=[]; state.data.reservationReadError=true; calendarCounts.delete(state.serviceDate); if(e.status===401)throw e; }
         renderToday();
       } else if (state.activeSection === "riders") {
         await loadRiders("");
@@ -1415,6 +1466,10 @@
         renderSettings();
       } else if (state.activeSection === "system") {
         renderSystem();
+      }
+      if (sampleMode) {
+        const permitted = new Set(["open-menu","close-menu","refresh","account-menu","logout","show-section","calendar-day","calendar-month","calendar-today","calendar-week","return-wait","runs-focus","attention-focus","run-detail","settings-tab","jump-schedule-day","jump-schedule-top","search-riders","show-all-riders","clear-rider-search"]);
+        document.querySelectorAll('#main-content button[data-action]').forEach(b=>{if(!permitted.has(b.dataset.action)){b.disabled=true;b.title="架空データ閲覧専用";}});
       }
       if (state.activeSection !== "system" && !mockMode) document.querySelector("[data-cs-support]")?.setAttribute("data-cs-verified", "1");
     } catch (error) {
@@ -1485,7 +1540,10 @@
     const result = await api(
       `/v1/reservations?serviceDate=${encodeURIComponent(state.serviceDate)}&limit=200`
     );
-    state.data.reservations = result.reservations || [];
+    if (!Array.isArray(result.reservations)) throw new Error("予約情報を取得できませんでした。");
+    state.data.reservations = result.reservations;
+    state.data.reservationReadError = false;
+    calendarCounts.set(state.serviceDate, countLabel(state.data.reservations));
   }
 
   async function loadContacts() {
@@ -1514,6 +1572,21 @@
       </section>`;
   }
 
+  function countLabel(rows) { const active=rows.filter(r=>!["cancelled","rejected"].includes(r.reservationStatus)).length; return rows.length>=200 ? "上限" : String(active); }
+  function calendarMarkup() {
+    const month=calendarMonth||state.serviceDate.slice(0,7); const [y,m]=month.split("-").map(Number); const first=new Date(Date.UTC(y,m-1,1)); const days=new Date(Date.UTC(y,m,0)).getUTCDate();
+    const today=jstDateString(new Date()); const cells=Array.from({length:first.getUTCDay()},()=>'<span class="cal-blank" aria-hidden="true"></span>');
+    for(let n=1;n<=days;n++){const date=month+"-"+String(n).padStart(2,"0"),count=sampleMode?String([0,6].includes(new Date(date+"T12:00:00Z").getUTCDay())?0:3):calendarCounts.get(date);cells.push(`<button type="button" class="cal-day${date===state.serviceDate?' is-selected':''}${date===today?' is-today':''}" data-action="calendar-day" data-date="${date}" aria-pressed="${date===state.serviceDate}" aria-label="${date} ${count===undefined?'件数未取得':count==='上限'?'取得上限':count+'件'}"><strong>${n}</strong><small>${count===undefined?'—':count==='上限'?'上限':count+'件'}</small></button>`)}
+    const weekText="選択日を含む週の予約件数を取得";
+    return `<section class="panel clinic-calendar" aria-label="送迎予約カレンダー"><header class="panel-header"><div><h2 class="panel-title">送迎予約カレンダー</h2><p class="panel-subtitle">日付を選択すると、その日の予約・運行を表示します。</p></div></header><div class="calendar-body"><div class="calendar-controls"><button type="button" class="button button-secondary" data-action="calendar-month" data-delta="-1" aria-label="前月">‹</button><strong>${y}年${m}月</strong><button type="button" class="button button-secondary" data-action="calendar-month" data-delta="1" aria-label="翌月">›</button><button type="button" class="button button-secondary" data-action="calendar-today">今日</button></div><div class="calendar-grid">${["日","月","火","水","木","金","土"].map((w,i)=>`<span class="cal-weekday day-${i}">${w}</span>`).join("")}${cells.join("")}</div><p class="calendar-hint">—：未取得　0件：取得済みの予約なし　取消・却下を除く。上限：200件に達したため件数未確定。</p><button type="button" class="button button-secondary calendar-week" data-action="calendar-week">${weekText}</button><p id="calendar-result" role="status" class="calendar-hint"></p></div></section>`;
+  }
+  function rerenderCalendar(){const old=document.querySelector(".clinic-calendar");if(old)old.outerHTML=calendarMarkup();}
+  async function loadCalendarWeek(button){
+    if(state.loading)return;state.loading=true;setBusy(button,true,"取得中…");let failed=0;const anchor=new Date(state.serviceDate+"T12:00:00Z");anchor.setUTCDate(anchor.getUTCDate()-anchor.getUTCDay());
+    try{for(let i=0;i<7;i++){const d=new Date(anchor);d.setUTCDate(d.getUTCDate()+i);const date=d.toISOString().slice(0,10);try{const result=await api(`/v1/reservations?serviceDate=${date}&limit=200`);if(!Array.isArray(result.reservations))throw new Error("予約一覧不明");calendarCounts.set(date,countLabel(result.reservations));}catch(e){calendarCounts.delete(date);failed++;if(e.status===401)break;}}}
+    finally{state.loading=false;rerenderCalendar();const status=document.getElementById("calendar-result");if(status)status.textContent=failed?`取得できない日があります（${failed}件の通信エラー）。未取得は—表示です。`:"選択日を含む週の件数を更新しました。";}
+  }
+  function dashboardReservations(){const rows=state.data.reservations||[],error=state.data.reservationReadError;const waiting=rows.filter(r=>r.reservationStatus==="return_ready");const pending=rows.filter(r=>r.reservationStatus==="pending");return `<section class="panel dashboard-reservations"><header class="panel-header"><div><h2 class="panel-title">選択日の送迎予約</h2><p class="panel-subtitle">${escapeHtml(formatDate(state.serviceDate,{year:true,weekday:true}))}</p></div></header><div class="dashboard-reservation-body">${error?'<p role="alert">予約情報を取得できませんでした。更新して再確認してください。</p>':`<div class="dash-counts"><div>予約（取消・却下除く）<strong>${countLabel(rows)}${rows.length>=200?'':'件'}</strong></div><div>確認待ち<strong>${rows.length>=200?"少なくとも ":""}${pending.length}件</strong></div><div>帰り便待ち<strong>${rows.length>=200?"少なくとも ":""}${waiting.length}件</strong></div></div><p>${rows.length>=200?'取得上限のため全件数は未確定です。':rows.length?'予約状況（最大5件、取消・却下を除く）':'この日の予約はありません。'}</p>${rows.length?`<ul class="dash-reservation-list">${rows.filter(r=>!['cancelled','rejected'].includes(r.reservationStatus)).slice(0,5).map(r=>`<li><strong>${escapeHtml(r.outboundRequestedTime?formatTime(r.outboundRequestedTime):r.returnRequestedTime?formatTime(r.returnRequestedTime):'診療終了後')}</strong><span>${escapeHtml(labels.tripType[r.tripType]||r.tripType||'送迎')}</span><span>${statusBadge(r.reservationStatus,labels.reservationStatus)}</span></li>`).join('')}</ul>`:''}`}<div class="action-row"><button type="button" class="button" data-action="show-section" data-section-target="reservations">予約一覧を開く</button><button type="button" class="button button-secondary" data-action="return-wait">帰り便待ちを見る</button></div></div></section>`;}
   function renderToday() {
     const dashboard = state.data.dashboard || {
       runCount: 0,
@@ -1524,7 +1597,7 @@
       runs: []
     };
     const content = document.getElementById("main-content");
-    const canOperate = state.loginMode === "staff";
+    const canOperate = state.loginMode === "staff" && !sampleMode;
     const runs = dashboard.runs || [];
     content.innerHTML = `
       <section class="content-header">
@@ -1538,17 +1611,19 @@
           </button>
         </div>
       </section>
-      ${!canOperate ? `
+      ${!canOperate && !sampleMode ? `
         <div class="info-strip is-warning" role="status">
           <span aria-hidden="true">△</span>
           <div><strong>初期設定・閲覧モードです。</strong><br>送迎便の生成や変更承認は、担当者を記録するためスタッフIDでログインしてください。</div>
         </div>` : ""}
-      <section class="kpi-grid" aria-label="当日の概要">
-        ${kpiCard("▰", "本日運行", dashboard.runCount, "便")}
-        ${kpiCard("♙", "送迎予定", dashboard.riderStopCount, "名")}
-        ${kpiCard("▤", "変更依頼", dashboard.pendingChangeRequestCount, "件", "warning")}
-        ${kpiCard("△", "注意", dashboard.openIncidentCount, "件", dashboard.emergencyIncidentCount > 0 ? "danger" : "warning")}
+      ${isPublicDemo()?`<div class="info-strip"><div><strong>架空データで業務イメージを確認</strong><br>通常DEMOのデータが空でも、別の安全な閲覧モードで予約・配車を確認できます。</div><a class="button button-secondary" href="${escapeHtml(sampleURL())}">架空の運行例を見る</a></div>`:""}
+      <section class="kpi-grid" aria-label="選択日の概要">
+        ${kpiCard("▰", "選択日の運行", dashboard.runCount, "便", "", "runs-focus")}
+        ${kpiCard("♙", "送迎予定（乗降）", dashboard.riderStopCount, "件", "", "runs-focus")}
+        ${kpiCard("▤", "変更依頼", dashboard.pendingChangeRequestCount, "件", "warning", "show-section", "changes")}
+        ${kpiCard("△", "注意（施設全体）", dashboard.openIncidentCount, "件", dashboard.emergencyIncidentCount > 0 ? "danger" : "warning", "attention-focus")}
       </section>
+      <div class="dashboard-calendar-layout">${calendarMarkup()}${dashboardReservations()}</div>
       ${dashboard.pendingChangeRequestCount > 0 || dashboard.openIncidentCount > 0 ? `
         <div class="notice-strip">
           <span class="kpi-icon" aria-hidden="true">△</span>
@@ -1558,11 +1633,11 @@
           </div>
           <button type="button" class="button button-secondary" data-action="show-section" data-section-target="changes">内容を確認</button>
         </div>` : ""}
-      <section class="panel">
+      <section class="panel" id="clinic-runs" tabindex="-1">
         <header class="panel-header">
           <div>
             <h2 class="panel-title">選択日の運行予定</h2>
-            <p class="panel-subtitle">時間順に表示しています。状態は色と文字の両方で示します。</p>
+            <p class="panel-subtitle">時間順・未割当（車両または運転員） ${runs.filter(r=>!r.vehicle||!(r.assignments||[]).some(a=>a.duty==="driver")).length}便。詳細で乗降と担当を確認します。</p>
           </div>
           <span class="status-badge status-active">${runs.length}便</span>
         </header>
@@ -1570,15 +1645,16 @@
       </section>`;
   }
 
-  function kpiCard(icon, label, value, unit, tone = "") {
+  function kpiCard(icon, label, value, unit, tone = "", action="runs-focus", section="") {
     return `
-      <article class="kpi-card${tone ? ` is-${tone}` : ""}">
+      <button type="button" class="kpi-card${tone ? ` is-${tone}` : ""}" data-action="${action}" ${section?`data-section-target="${section}"`:""}>
         <span class="kpi-icon" aria-hidden="true">${icon}</span>
         <div>
           <p class="kpi-label">${escapeHtml(label)}</p>
           <p class="kpi-value">${Number(value || 0)}<span class="kpi-unit">${escapeHtml(unit)}</span></p>
+          <span class="kpi-link">詳細を見る ›</span>
         </div>
-      </article>`;
+      </button>`;
   }
 
   function renderRunsTable(runs) {
@@ -2133,7 +2209,8 @@
 
   function renderReservations() {
     const content = document.getElementById("main-content");
-    const reservations = state.data.reservations || [];
+    const allReservations=state.data.reservations||[];
+    const reservations = returnFilter ? allReservations.filter(r=>r.reservationStatus==="return_ready") : allReservations;
     const riderById = new Map((state.data.riders || []).map((item) => [item.id, item]));
     const locationById = new Map((state.data.locations || []).map((item) => [item.id, item]));
     content.innerHTML = `
@@ -2146,9 +2223,11 @@
           <button type="button" class="button" data-action="open-reservation-form">＋ 送迎予約</button>
         </div>
       </section>
+      ${calendarMarkup()}
       <section class="panel">
         <header class="panel-header">
-          <div><h2 class="panel-title">予約一覧</h2><p class="panel-subtitle">${reservations.length}件</p></div>
+          <div><h2 class="panel-title">${returnFilter?"帰り便待ち":"予約一覧"}</h2><p class="panel-subtitle">${reservations.length}件${allReservations.length>=200?'（取得上限200件）':''}</p></div>
+          <button type="button" class="button button-secondary" data-action="${returnFilter?'show-section':'return-wait'}" data-section-target="reservations">${returnFilter?'全予約を表示':'帰り便待ちのみ'}</button>
         </header>
         ${reservations.length ? `
           <div class="data-table-wrap">
@@ -2197,7 +2276,7 @@
                 }).join("")}
               </tbody>
             </table>
-          </div>` : emptyState("◫", "この日の予約はありません", "新規予約・電話代理受付は「送迎予約」から登録できます。", '<button type="button" class="button" data-action="open-reservation-form">送迎予約を登録</button>')}
+          </div>` : returnFilter ? emptyState("◫", "帰り便待ちはありません", "診療終了後、帰り便待ちに変更された予約が表示されます。") : emptyState("◫", "この日の予約はありません", "新規予約・電話代理受付は「送迎予約」から登録できます。", '<button type="button" class="button" data-action="open-reservation-form">送迎予約を登録</button>')}
       </section>`;
   }
 
@@ -2536,7 +2615,7 @@
         <div class="record-details">
           <div class="record-line"><span class="record-label">診療所</span><span class="record-value">${escapeHtml(state.facility?.facilityName || "DPRO 診療所送迎予約")}</span></div>
           <div class="record-line"><span class="record-label">権限</span><span class="record-value">${escapeHtml(labels.roles[state.role] || state.role || "―")}</span></div>
-          <div class="record-line"><span class="record-label">認証方法</span><span class="record-value">${escapeHtml(state.loginMode === "staff" ? "スタッフID" : "管理コード")}</span></div>
+          <div class="record-line"><span class="record-label">認証方法</span><span class="record-value">${escapeHtml(sampleMode?"認証なしの架空データ表示":(state.loginMode === "staff" ? "スタッフID" : "管理コード"))}</span></div>
           <div class="record-line"><span class="record-label">環境</span><span class="record-value">${escapeHtml(state.facility?.environment || config.environment || "―")}</span></div>
           <div class="record-line"><span class="record-label">画面版</span><span class="record-value">${escapeHtml(config.version || "SHUTTLE-7")}</span></div>
         </div>`,
@@ -4309,6 +4388,10 @@
           </div>
         </div>`;
       return;
+    }
+    if (sampleMode) {
+      state.role="admin"; state.loginMode="admin"; state.facility={facilityCode:"sample-local",facilityName:"架空データ閲覧モード",environment:"sample"};
+      renderShell(); loadActiveSection(); return;
     }
     if (restoreSession()) {
       r9SelectInitialSection();
