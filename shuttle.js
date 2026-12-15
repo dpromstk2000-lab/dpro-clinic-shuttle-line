@@ -12,7 +12,8 @@
   // Dedicated sample presentation: no real session, no network or storage mutation.
   const sampleMode = query.get("sample") === "1" && query.get("demo") === "1" && config.environment === "demo" && config.facilityCode === "dpro_clinic_shuttle_demo" && /\/owner(?:-ipad)?\.html$/.test(location.pathname) && !["mock","preview","embed_demo"].some(k => query.get(k) === "1");
   const mockMode = query.get("mock") === "1" || sampleMode;
-  let calendarMonth = null, returnFilter = false;
+  let calendarMonth = null, returnFilter = false, calendarView = "month";
+  const calendarWeekRows = new Map();
   const calendarCounts = new Map();
   const sampleURL = () => location.pathname.split("/").pop() + "?demo=1&sample=1";
   const isPublicDemo = () => config.environment === "demo" && config.facilityCode === "dpro_clinic_shuttle_demo" && state.facility?.environment === "demo" && state.facility?.facilityCode === "dpro_clinic_shuttle_demo" && query.get("demo") === "1" && !mockMode;
@@ -322,7 +323,7 @@
 
   function clearSession() {
     if (!sampleMode) sessionStorage.removeItem(storageKey);
-    calendarCounts.clear(); calendarMonth = null; returnFilter = false;
+    calendarCounts.clear(); calendarWeekRows.clear(); calendarMonth = null; calendarView = "month"; returnFilter = false;
     state.token = null;
     state.role = null;
     state.loginMode = null;
@@ -1218,6 +1219,7 @@
       if (!value || state.loading) { event.target.value=state.serviceDate; return; }
       state.serviceDate = value; calendarMonth = value.slice(0,7);
       await loadActiveSection();
+      if(calendarView==="week" && document.querySelector(".clinic-calendar")) await loadCalendarWeek(document.querySelector('[data-action="calendar-week"]'));
     });
   }
 
@@ -1246,11 +1248,24 @@
     const actionButton = event.target.closest("[data-action]");
     if (!actionButton) return;
     const action = actionButton.dataset.action;
-    if (sampleMode && !["open-menu","close-menu","refresh","account-menu","logout","show-section","calendar-day","calendar-month","calendar-today","calendar-week","return-wait","runs-focus","attention-focus","run-detail","settings-tab","jump-schedule-day","jump-schedule-top","search-riders","show-all-riders","clear-rider-search"].includes(action)) { showToast("架空データの閲覧モードです。登録・変更・送信はできません。"); return; }
-    if (action === "calendar-day" || action === "calendar-today") {
+    if (sampleMode && !["open-menu","close-menu","refresh","account-menu","logout","show-section","calendar-day","calendar-month","calendar-today","calendar-week","calendar-view","calendar-shift","return-wait","runs-focus","attention-focus","run-detail","settings-tab","jump-schedule-day","jump-schedule-top","search-riders","show-all-riders","clear-rider-search"].includes(action)) { showToast("架空データの閲覧モードです。登録・変更・送信はできません。"); return; }
+    if (action === "calendar-view") {
+      const view=actionButton.dataset.view;
+      if (!["day","week","month"].includes(view)) return;
+      calendarView=view; calendarMonth=state.serviceDate.slice(0,7); rerenderCalendar();
+      if(view==="week") await loadCalendarWeek(document.querySelector('[data-action="calendar-week"]'));
+    } else if (action === "calendar-shift") {
+      if(!["day","week"].includes(calendarView)) return;
+      const delta=Number(actionButton.dataset.delta); if(![-1,1].includes(delta))return;
+      const day=new Date(state.serviceDate+"T12:00:00Z"); day.setUTCDate(day.getUTCDate()+delta*(calendarView==="week"?7:1));
+      if(!Number.isFinite(day.getTime())||day.getUTCFullYear()<1900||day.getUTCFullYear()>2100)return;
+      state.serviceDate=day.toISOString().slice(0,10);calendarMonth=state.serviceDate.slice(0,7);renderShell();await loadActiveSection();
+      if(calendarView==="week" && document.querySelector(".clinic-calendar")) await loadCalendarWeek(document.querySelector('[data-action="calendar-week"]'));
+    } else if (action === "calendar-day" || action === "calendar-today") {
       const day=action === "calendar-today" ? jstDateString(new Date()) : actionButton.dataset.date;
       if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return;
       state.serviceDate=day; calendarMonth=day.slice(0,7); renderShell(); await loadActiveSection();
+      if(calendarView==="week" && document.querySelector(".clinic-calendar")) await loadCalendarWeek(document.querySelector('[data-action="calendar-week"]'));
     } else if (action === "calendar-month") {
       const [y,m]=(calendarMonth||state.serviceDate.slice(0,7)).split("-").map(Number); const d=new Date(Date.UTC(y,m-1+Number(actionButton.dataset.delta),1));
       if (!Number.isFinite(d.getTime()) || d.getUTCFullYear()<1900 || d.getUTCFullYear()>2100) return; calendarMonth=d.toISOString().slice(0,7); rerenderCalendar();
@@ -1269,6 +1284,7 @@
     } else if (action === "refresh") {
       setBusy(actionButton, true, "更新中…");
       await loadActiveSection();
+      if(calendarView==="week" && document.querySelector(".clinic-calendar")) await loadCalendarWeek(document.querySelector('[data-action="calendar-week"]'));
       setBusy(actionButton, false);
     } else if (action === "account-menu") {
       openAccountModal();
@@ -1426,7 +1442,7 @@
       if (state.activeSection === "today") {
         await loadDashboard();
         // Reservation access is independent of dashboard access; do not hide operations if it fails.
-        try { await loadReservations(); state.data.reservationReadError=false; } catch (e) { state.data.reservations=[]; state.data.reservationReadError=true; calendarCounts.delete(state.serviceDate); if(e.status===401)throw e; }
+        try { await loadReservations(); state.data.reservationReadError=false; } catch (e) { state.data.reservations=[]; state.data.reservationReadError=true; calendarCounts.delete(state.serviceDate); calendarWeekRows.delete(state.serviceDate); if(e.status===401)throw e; }
         renderToday();
       } else if (state.activeSection === "riders") {
         await loadRiders("");
@@ -1468,7 +1484,7 @@
         renderSystem();
       }
       if (sampleMode) {
-        const permitted = new Set(["open-menu","close-menu","refresh","account-menu","logout","show-section","calendar-day","calendar-month","calendar-today","calendar-week","return-wait","runs-focus","attention-focus","run-detail","settings-tab","jump-schedule-day","jump-schedule-top","search-riders","show-all-riders","clear-rider-search"]);
+        const permitted = new Set(["open-menu","close-menu","refresh","account-menu","logout","show-section","calendar-day","calendar-month","calendar-today","calendar-week","calendar-view","calendar-shift","return-wait","runs-focus","attention-focus","run-detail","settings-tab","jump-schedule-day","jump-schedule-top","search-riders","show-all-riders","clear-rider-search"]);
         document.querySelectorAll('#main-content button[data-action]').forEach(b=>{if(!permitted.has(b.dataset.action)){b.disabled=true;b.title="架空データ閲覧専用";}});
       }
       if (state.activeSection !== "system" && !mockMode) document.querySelector("[data-cs-support]")?.setAttribute("data-cs-verified", "1");
@@ -1544,6 +1560,7 @@
     state.data.reservations = result.reservations;
     state.data.reservationReadError = false;
     calendarCounts.set(state.serviceDate, countLabel(state.data.reservations));
+    if(calendarView==="week") calendarWeekRows.set(state.serviceDate,state.data.reservations);
   }
 
   async function loadContacts() {
@@ -1573,18 +1590,31 @@
   }
 
   function countLabel(rows) { const active=rows.filter(r=>!["cancelled","rejected"].includes(r.reservationStatus)).length; return rows.length>=200 ? "上限" : String(active); }
-  function calendarMarkup() {
+  function calendarMonthMarkup() {
     const month=calendarMonth||state.serviceDate.slice(0,7); const [y,m]=month.split("-").map(Number); const first=new Date(Date.UTC(y,m-1,1)); const days=new Date(Date.UTC(y,m,0)).getUTCDate();
     const today=jstDateString(new Date()); const cells=Array.from({length:first.getUTCDay()},()=>'<span class="cal-blank" aria-hidden="true"></span>');
     for(let n=1;n<=days;n++){const date=month+"-"+String(n).padStart(2,"0"),count=sampleMode?String([0,6].includes(new Date(date+"T12:00:00Z").getUTCDay())?0:3):calendarCounts.get(date);cells.push(`<button type="button" class="cal-day${date===state.serviceDate?' is-selected':''}${date===today?' is-today':''}" data-action="calendar-day" data-date="${date}" aria-pressed="${date===state.serviceDate}" aria-label="${date} ${count===undefined?'件数未取得':count==='上限'?'取得上限':count+'件'}"><strong>${n}</strong><small>${count===undefined?'—':count==='上限'?'上限':count+'件'}</small></button>`)}
     const weekText="選択日を含む週の予約件数を取得";
-    return `<section class="panel clinic-calendar" aria-label="送迎予約カレンダー"><header class="panel-header"><div><h2 class="panel-title">送迎予約カレンダー</h2><p class="panel-subtitle">日付を選択すると、その日の予約・運行を表示します。</p></div></header><div class="calendar-body"><div class="calendar-controls"><button type="button" class="button button-secondary" data-action="calendar-month" data-delta="-1" aria-label="前月">‹</button><strong>${y}年${m}月</strong><button type="button" class="button button-secondary" data-action="calendar-month" data-delta="1" aria-label="翌月">›</button><button type="button" class="button button-secondary" data-action="calendar-today">今日</button></div><div class="calendar-grid">${["日","月","火","水","木","金","土"].map((w,i)=>`<span class="cal-weekday day-${i}">${w}</span>`).join("")}${cells.join("")}</div><p class="calendar-hint">—：未取得　0件：取得済みの予約なし　取消・却下を除く。上限：200件に達したため件数未確定。</p><button type="button" class="button button-secondary calendar-week" data-action="calendar-week">${weekText}</button><p id="calendar-result" role="status" class="calendar-hint"></p></div></section>`;
+    return `<section class="panel clinic-calendar" aria-label="送迎予約カレンダー"><header class="panel-header"><div><h2 class="panel-title">送迎予約カレンダー</h2><p class="panel-subtitle">日付を選択すると、その日の予約・運行を表示します。</p></div></header><div class="calendar-body">${calendarViewTabs()}<div class="calendar-controls"><button type="button" class="button button-secondary" data-action="calendar-month" data-delta="-1" aria-label="前月">‹</button><strong>${y}年${m}月</strong><button type="button" class="button button-secondary" data-action="calendar-month" data-delta="1" aria-label="翌月">›</button><button type="button" class="button button-secondary" data-action="calendar-today">今日</button></div><div class="calendar-grid">${["日","月","火","水","木","金","土"].map((w,i)=>`<span class="cal-weekday day-${i}">${w}</span>`).join("")}${cells.join("")}</div><p class="calendar-hint">—：未取得　0件：取得済みの予約なし　取消・却下を除く。上限：200件に達したため件数未確定。</p><button type="button" class="button button-secondary calendar-week" data-action="calendar-week">${weekText}</button><p id="calendar-result" role="status" class="calendar-hint"></p></div></section>`;
   }
+  function calendarViewTabs(){return `<div class="calendar-view-tabs" role="group" aria-label="カレンダー表示切替">${[["day","日"],["week","週"],["month","月"]].map(([v,label])=>`<button type="button" data-action="calendar-view" data-view="${v}" aria-pressed="${calendarView===v}">${label}</button>`).join("")}</div>`;}
+  function weekDates(){const d=new Date(state.serviceDate+"T12:00:00Z");d.setUTCDate(d.getUTCDate()-d.getUTCDay());return Array.from({length:7},(_,i)=>{const v=new Date(d);v.setUTCDate(v.getUTCDate()+i);return v.toISOString().slice(0,10);});}
+  function shortDay(d){return `${Number(d.slice(5,7))}/${Number(d.slice(8,10))}（${["日","月","火","水","木","金","土"][new Date(d+"T12:00:00Z").getUTCDay()]}）`;}
+  function calendarEntries(rows){const entries=[];for(const r of rows){if(["cancelled","rejected"].includes(r.reservationStatus))continue;
+    const add=(raw,leg)=>{const time=raw?formatTime(raw):"";entries.push({time:/^\d{2}:\d{2}$/.test(time)?time:"",leg,status:r.reservationStatus,riderId:r.riderId});};
+    if(r.tripType!=="return_only")add(r.outboundRequestedTime,"迎え");
+    if(r.tripType!=="outbound_to_clinic"){if(r.returnMode==="after_visit_ready")add(null,"診療終了後の帰り");else if(r.returnMode==="fixed_time")add(r.returnRequestedTime,"帰り");}
+  }return entries.sort((a,b)=>(a.time||"99:99").localeCompare(b.time||"99:99"));}
+  function calendarEvent(e){const person=state.activeSection==="reservations"?(state.data.riders||[]).find(r=>r.id===e.riderId)?.fullName:"";return `<div class="calendar-event"><strong>${escapeHtml(e.time||"時刻未確定")} ${escapeHtml(e.leg)}</strong>${person?`<span class="calendar-person">${escapeHtml(person)}</span>`:""}<span>${statusBadge(e.status,labels.reservationStatus)}</span></div>`;}
+  function dayView(rows){const entries=calendarEntries(rows);const groups=new Map();for(const e of entries){const key=e.time||"時刻未確定";if(!groups.has(key))groups.set(key,[]);groups.get(key).push(e);}
+    return groups.size?`<div class="calendar-day-list">${[...groups].map(([time,events])=>`<div class="calendar-time-row"><strong class="calendar-time">${escapeHtml(time)}</strong><div>${events.map(calendarEvent).join("")}</div></div>`).join("")}</div>`:'<p class="calendar-empty">この日の対象予約はありません。</p>';}
+  function weekView(){return `<div class="calendar-grid calendar-week-grid">${weekDates().map(date=>{const rows=calendarWeekRows.get(date);return `<section class="calendar-week-day"><button type="button" class="cal-day${date===state.serviceDate?' is-selected':''}" data-action="calendar-day" data-date="${date}" aria-pressed="${date===state.serviceDate}"><strong>${shortDay(date)}</strong><small>${rows?escapeHtml(countLabel(rows))+(rows.length>=200?'':'件'):'—'}</small></button><div class="calendar-week-events">${!rows?'<p class="calendar-hint">未取得</p>':calendarEntries(rows).length?calendarEntries(rows).map(calendarEvent).join(""):'<p class="calendar-hint">予約なし</p>'}</div></section>`;}).join("")}</div>`;}
+  function calendarMarkup(){if(calendarView==="month")return calendarMonthMarkup();const day=calendarView==="day", dates=weekDates();const title=day?formatDate(state.serviceDate,{year:true,weekday:true}):`${shortDay(dates[0])} ～ ${shortDay(dates[6])}`;const rows=state.data.reservations||[];return `<section class="panel clinic-calendar" aria-label="送迎予約カレンダー"><header class="panel-header"><div><h2 class="panel-title">送迎予約カレンダー</h2><p class="panel-subtitle">${day?'希望時間順の送迎予定':'7日間の希望時間・予約状況'}</p></div></header><div class="calendar-body">${calendarViewTabs()}<div class="calendar-controls"><button type="button" class="button button-secondary" data-action="calendar-shift" data-delta="-1" aria-label="${day?'前日':'前週'}">‹</button><strong>${escapeHtml(title)}</strong><button type="button" class="button button-secondary" data-action="calendar-shift" data-delta="1" aria-label="${day?'翌日':'翌週'}">›</button><button type="button" class="button button-secondary" data-action="calendar-today">今日</button></div>${day?(state.data.reservationReadError?'<p role="alert">予約情報を取得できませんでした。</p>':dayView(rows)):weekView()}<p class="calendar-hint">予約は30分単位。往復は迎え・帰りを別々に表示します。時刻未確定は別枠。取消・却下を除きます。空欄は空き枠の保証ではありません。${day&&rows.length>=200?' 取得上限200件に達しています。':''}</p>${!day?'<button type="button" class="button button-secondary calendar-week" data-action="calendar-week">週の予約を更新</button>':''}<p id="calendar-result" role="status" class="calendar-hint"></p></div></section>`;}
   function rerenderCalendar(){const old=document.querySelector(".clinic-calendar");if(old)old.outerHTML=calendarMarkup();}
   async function loadCalendarWeek(button){
-    if(state.loading)return;state.loading=true;setBusy(button,true,"取得中…");let failed=0;const anchor=new Date(state.serviceDate+"T12:00:00Z");anchor.setUTCDate(anchor.getUTCDate()-anchor.getUTCDay());
-    try{for(let i=0;i<7;i++){const d=new Date(anchor);d.setUTCDate(d.getUTCDate()+i);const date=d.toISOString().slice(0,10);try{const result=await api(`/v1/reservations?serviceDate=${date}&limit=200`);if(!Array.isArray(result.reservations))throw new Error("予約一覧不明");calendarCounts.set(date,countLabel(result.reservations));}catch(e){calendarCounts.delete(date);failed++;if(e.status===401)break;}}}
-    finally{state.loading=false;rerenderCalendar();const status=document.getElementById("calendar-result");if(status)status.textContent=failed?`取得できない日があります（${failed}件の通信エラー）。未取得は—表示です。`:"選択日を含む週の件数を更新しました。";}
+    if(state.loading)return;state.loading=true;if(button)setBusy(button,true,"取得中…");let failed=0;calendarWeekRows.clear();const dates=weekDates();const status=document.getElementById("calendar-result");if(status)status.textContent="週の予約情報を取得中…";
+    try{for(const date of dates){calendarCounts.delete(date);try{const result=await api(`/v1/reservations?serviceDate=${date}&limit=200`);if(!Array.isArray(result.reservations))throw new Error("予約一覧不明");calendarCounts.set(date,countLabel(result.reservations));calendarWeekRows.set(date,result.reservations);}catch(e){failed++;if(e.status===401){for(const d of dates)if(!calendarWeekRows.has(d))calendarCounts.delete(d);break;}}}}
+    finally{state.loading=false;rerenderCalendar();const result=document.getElementById("calendar-result");if(result)result.textContent=failed?`取得できない日があります（${failed}件の通信エラー）。未取得は—表示です。`:"選択日を含む週の予約を更新しました。";}
   }
   function dashboardReservations(){const rows=state.data.reservations||[],error=state.data.reservationReadError;const waiting=rows.filter(r=>r.reservationStatus==="return_ready");const pending=rows.filter(r=>r.reservationStatus==="pending");return `<section class="panel dashboard-reservations"><header class="panel-header"><div><h2 class="panel-title">選択日の送迎予約</h2><p class="panel-subtitle">${escapeHtml(formatDate(state.serviceDate,{year:true,weekday:true}))}</p></div></header><div class="dashboard-reservation-body">${error?'<p role="alert">予約情報を取得できませんでした。更新して再確認してください。</p>':`<div class="dash-counts"><div>予約（取消・却下除く）<strong>${countLabel(rows)}${rows.length>=200?'':'件'}</strong></div><div>確認待ち<strong>${rows.length>=200?"少なくとも ":""}${pending.length}件</strong></div><div>帰り便待ち<strong>${rows.length>=200?"少なくとも ":""}${waiting.length}件</strong></div></div><p>${rows.length>=200?'取得上限のため全件数は未確定です。':rows.length?'予約状況（最大5件、取消・却下を除く）':'この日の予約はありません。'}</p>${rows.length?`<ul class="dash-reservation-list">${rows.filter(r=>!['cancelled','rejected'].includes(r.reservationStatus)).slice(0,5).map(r=>`<li><strong>${escapeHtml(r.outboundRequestedTime?formatTime(r.outboundRequestedTime):r.returnRequestedTime?formatTime(r.returnRequestedTime):'診療終了後')}</strong><span>${escapeHtml(labels.tripType[r.tripType]||r.tripType||'送迎')}</span><span>${statusBadge(r.reservationStatus,labels.reservationStatus)}</span></li>`).join('')}</ul>`:''}`}<div class="action-row"><button type="button" class="button" data-action="show-section" data-section-target="reservations">予約一覧を開く</button><button type="button" class="button button-secondary" data-action="return-wait">帰り便待ちを見る</button></div></div></section>`;}
   function renderToday() {
