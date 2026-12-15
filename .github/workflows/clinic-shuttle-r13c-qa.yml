@@ -18,9 +18,9 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    env:
-      QA_OUT: ${{ runner.temp }}/r13c-clinic-evidence
     steps:
+      - name: Initialize evidence directory
+        run: echo "QA_OUT=$RUNNER_TEMP/r13c-clinic-evidence" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
