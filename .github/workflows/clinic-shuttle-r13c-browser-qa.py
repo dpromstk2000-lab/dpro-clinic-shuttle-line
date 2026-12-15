@@ -1,4 +1,4 @@
-import os,json,mimetypes,re,sys
+import os,json,mimetypes,re,sys,traceback
 from pathlib import Path
 from urllib.parse import urlparse,parse_qs
 from datetime import datetime
@@ -57,23 +57,43 @@ def test_screen(b,s,r,w,h):
   assert p.locator('.cs-tour').is_hidden()
  finally:c.close()
 def test_docs(b,r):
- c=ctx(b,'none.html',r,1440,900);p=c.new_page()
+ c=ctx(b,'none.html',r,1440,900);p=c.new_page();stage='guide initial'
  try:
-  p.goto(BASE+'guide-center.html?role='+r);p.locator('#roles [aria-pressed=true]').wait_for()
-  for a in p.locator('#toc button').all():
-   name=a.inner_text();a.click();assert p.locator('#content h2').first.inner_text()==name
-  p.set_viewport_size({'width':320,'height':640});assert p.locator('#mobile-topic').is_visible();assert p.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
-  for o in p.locator('#mobile-topic option').all():
-   name=o.inner_text();p.locator('#mobile-topic').select_option(o.get_attribute('value'));assert p.locator('#content h2').first.inner_text()==name
+  p.goto(BASE+'guide-center.html?role='+r);p.locator(f'#roles [data-role="{r}"][aria-pressed=true]').wait_for()
+  norm=lambda s:re.sub(r'\s+','',s or '')
+  stage='desktop guide topics'
+  topics=p.locator('#toc button').evaluate_all("els=>els.map(e=>({id:e.dataset.item,text:e.textContent}))")
+  assert topics,(r,stage,'no topics')
+  for t in topics:
+   a=p.locator(f'#toc button[data-item="{t["id"]}"]');a.click();assert p.locator(f'#toc button[data-item="{t["id"]}"][aria-current=true]').count()==1,(r,stage,t,'active')
+   actual=p.locator('#content h2').first.text_content();assert norm(actual)==norm(t['text']),(r,stage,t,actual)
+  stage='mobile guide'
+  p.set_viewport_size({'width':320,'height':640});p.locator('#mobile-topic').wait_for(state='visible');p.wait_for_timeout(100)
+  sizes=p.evaluate('({width:document.documentElement.scrollWidth,viewport:innerWidth})');assert sizes['width']<=sizes['viewport']+1,(r,stage,'overflow',sizes)
+  options=p.locator('#mobile-topic option').evaluate_all('els=>els.map(e=>({id:e.value,text:e.textContent}))');assert options==topics,(r,stage,'topic mismatch',options,topics)
+  for o in options:
+   p.locator('#mobile-topic').select_option(value=o['id']);actual=p.locator('#content h2').first.text_content();assert norm(actual)==norm(o['text']),(r,stage,o,actual)
+   assert p.locator('#mobile-topic').input_value()==o['id'],(r,stage,o,'selection mismatch')
+   sizes=p.evaluate('({width:document.documentElement.scrollWidth,viewport:innerWidth})');assert sizes['width']<=sizes['viewport']+1,(r,stage,o,'overflow',sizes)
+  stage='print initial'
   p.set_viewport_size({'width':1440,'height':900});p.goto(BASE+'clinic-support-print.html?role='+r);p.locator('#manual h1').wait_for();p.evaluate('window.__print=0;window.print=()=>window.__print++')
   for i,t in enumerate(['quick','detail'],1):
-   p.locator('#'+t).click();assert p.evaluate('window.__print')==i;heads=p.locator('#manual section h3').all_inner_texts();f=OUT/f'manual-{r}-{t}.pdf';p.pdf(path=str(f),prefer_css_page_size=True,print_background=True);reader=PdfReader(f);n=len(reader.pages);assert n==1 if t=='quick' else n>=1,(r,t,n)
-   for pp in reader.pages:assert abs(float(pp.mediabox.width)-595.28)<3 and abs(float(pp.mediabox.height)-841.89)<3 and len((pp.extract_text() or '').strip())>30
-   norm=lambda s:re.sub(r'\s+','',s);text=norm(''.join(pp.extract_text() or '' for pp in reader.pages));assert all(norm(x) in text for x in heads),(r,t,'missing heading');pdfs.append({'role':r,'type':t,'pages':n,'headings':len(heads)})
+   stage='print click '+t
+   p.locator('#'+t).click();assert p.evaluate('window.__print')==i,(r,stage,'print count',p.evaluate('window.__print'))
+   heads=p.locator('#manual section h3').all_text_contents();assert len(heads)==len(topics)+1,(r,stage,'section count',len(heads),len(topics))
+   stage='PDF output '+t
+   f=OUT/f'manual-{r}-{t}.pdf';p.pdf(path=str(f),prefer_css_page_size=True,print_background=True);reader=PdfReader(f);n=len(reader.pages);assert n==1 if t=='quick' else n>=1,(r,t,n)
+   for k,pp in enumerate(reader.pages):assert abs(float(pp.mediabox.width)-595.28)<3 and abs(float(pp.mediabox.height)-841.89)<3 and len((pp.extract_text() or '').strip())>30,(r,t,k,'page size or text',str(pp.mediabox),len(pp.extract_text() or ''))
+   text=norm(''.join(pp.extract_text() or '' for pp in reader.pages));missing=[x for x in heads if norm(x) not in text];assert not missing,(r,t,'missing heading',missing);pdfs.append({'role':r,'type':t,'pages':n,'headings':len(heads)})
+ except Exception:
+  print('DOCS STAGE',r,stage,flush=True)
+  try:p.screenshot(path=str(OUT/f'docs-fail-{r}.png'),full_page=True)
+  except Exception:pass
+  raise
  finally:c.close()
 def check(label,fn):
  try:fn();results.append({'test':label,'result':'PASS'});print('PASS',label,flush=True)
- except Exception as e:results.append({'test':label,'result':'FAIL','reason':str(e)});print('FAIL',label,str(e),flush=True)
+ except Exception as e:results.append({'test':label,'result':'FAIL','reason':repr(e),'traceback':traceback.format_exc()});print('FAIL',label,repr(e),flush=True);traceback.print_exc()
 with sync_playwright() as pw:
  b=pw.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE') or None,args=['--no-sandbox'])
  mode=sys.argv[1] if len(sys.argv)>1 else 'all'
