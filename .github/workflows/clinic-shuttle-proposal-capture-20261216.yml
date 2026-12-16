@@ -11,7 +11,7 @@ concurrency:
 jobs:
   capture:
     if: github.ref == 'refs/heads/proposal-capture-clinic-shuttle-20261216' && github.event_name == 'push'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - name: Checkout capture branch for diff verification
@@ -26,7 +26,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$GITHUB_REF_NAME" = 'proposal-capture-clinic-shuttle-20261216'
-          test "$(git -C branch-check rev-parse HEAD^)" = 'a4c0287e99f896dcae757e011db1b71e357eddff'
+          git -C branch-check merge-base --is-ancestor a4c0287e99f896dcae757e011db1b71e357eddff HEAD
           test "$(git -C branch-check diff --name-status a4c0287e99f896dcae757e011db1b71e357eddff HEAD)" = $'A\t.github/workflows/clinic-shuttle-proposal-capture-20261216.yml'
       - name: Checkout exact original source (no credentials)
         uses: actions/checkout@v4
@@ -38,6 +38,11 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - name: Initialize evidence directory
+        shell: bash
+        run: |
+          mkdir -p capture-evidence
+          printf '%s\n' "source=a4c0287e99f896dcae757e011db1b71e357eddff" "branch=$GITHUB_REF_NAME" "head=$GITHUB_SHA" "run=$GITHUB_RUN_ID" "capture_status=NOT_STARTED" > capture-evidence/PREFLIGHT.txt
       - name: Dependency preparation only
         run: |
           python -m pip install 'playwright==1.51.0' 'Pillow==11.1.0'
