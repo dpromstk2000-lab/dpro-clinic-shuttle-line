@@ -1,0 +1,166 @@
+name: CLINIC SHUTTLE proposal isolated capture 20261216
+on:
+  push:
+    branches: ['proposal-capture-clinic-shuttle-20261216']
+    paths: ['.github/workflows/clinic-shuttle-proposal-capture-20261216.yml']
+permissions:
+  contents: read
+concurrency:
+  group: proposal-capture-clinic-shuttle-20261216
+  cancel-in-progress: false
+jobs:
+  capture:
+    if: github.ref == 'refs/heads/proposal-capture-clinic-shuttle-20261216' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout capture branch for diff verification
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          path: branch-check
+          persist-credentials: false
+      - name: Verify only the new workflow changed from pinned main
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF_NAME" = 'proposal-capture-clinic-shuttle-20261216'
+          test "$(git -C branch-check rev-parse HEAD^)" = 'a4c0287e99f896dcae757e011db1b71e357eddff'
+          test "$(git -C branch-check diff --name-status a4c0287e99f896dcae757e011db1b71e357eddff HEAD)" = $'A\t.github/workflows/clinic-shuttle-proposal-capture-20261216.yml'
+      - name: Checkout exact original source (no credentials)
+        uses: actions/checkout@v4
+        with:
+          ref: 'a4c0287e99f896dcae757e011db1b71e357eddff'
+          path: source
+          persist-credentials: false
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Dependency preparation only
+        run: |
+          python -m pip install 'playwright==1.51.0' 'Pillow==11.1.0'
+          python -m playwright install --with-deps chromium
+          sudo apt-get update
+          sudo apt-get install -y fonts-noto-cjk
+      - name: Isolated read-only capture and SHA evidence
+        shell: bash
+        run: |
+          mkdir -p capture-evidence
+          python - <<'PY_CAPTURE'
+          from pathlib import Path
+          import json,mimetypes,datetime,hashlib,os,subprocess
+          from PIL import Image
+          from urllib.parse import urlparse
+          from playwright.sync_api import sync_playwright
+          R=Path.cwd(); S=(R/'source').resolve(); O=R/'capture-evidence';O.mkdir(exist_ok=True)
+          d=datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=9))).date().isoformat(); t=lambda h:d+'T'+h+':00+09:00'
+          r=dict(id='r1',riderCode='DEMO-R01',fullName='架空患者 A',transportSupportLevel='wheelchair',usesWheelchair=True,requiresHandover=True,transportNotes='リフト車・引渡し確認（架空）',isActive=True,canViewSchedule=True,canRequestChange=True)
+          l=[dict(id='l1',locationName='架空お迎え先 A',locationType='home',riderId='r1',isActive=True,isDefaultPickup=True,isDefaultDropoff=True),dict(id='l2',locationName='架空診療所',locationType='facility',isActive=True)]
+          s=dict(id='s1',staffCode='DEMO-S01',fullName='架空運転員 A',staffRole='driver',loginId='fixture.driver',isActive=True);v=dict(id='v1',vehicleCode='DEMO-V01',vehicleName='架空車両 A',passengerCapacity=6,wheelchairCapacity=1,hasLift=True,vehicleStatus='available',isActive=True)
+          g=dict(id='g1',guardianCode='DEMO-G01',fullName='架空家族 A',linkStatus='approved',isActive=True);fac=dict(facilityCode='dpro_clinic_shuttle_demo',facilityName='架空デモ診療所',environment='demo')
+          res=[dict(id='res'+str(i),riderId='r1',serviceDate=d,sourceChannel='phone_proxy' if i==1 else ('line' if i==2 else 'web'),tripType='round_trip',returnMode='after_visit_ready',outboundRequestedTime='08:30',reservationStatus=st,clinicLocationId='l2',pickupLocationId='l1',returnDropoffLocationId='l1',version=1) for i,st in enumerate(['confirmed','return_ready','pending'],1)]
+          ch=[dict(id='ch1',riderId='r1',rider=r,serviceDate=d,requestType='time_change',requestStatus='pending',requestedChanges={'reason':'架空の時間変更相談'},version=1)]
+          run=[];memst=[]
+          for i,ty,h1,h2 in [(1,'pickup','08:30','09:00'),(2,'dropoff','11:30','12:00')]:
+           a,b=l if i==1 else l[::-1];stop=dict(id='stop'+str(i),stopOrder=1,stopStatus='confirmed',plannedPickupAt=t(h1),plannedDropoffAt=t(h2),rider=r,pickupLocation=a,dropoffLocation=b,version=1,supportSummary='引渡し確認（架空）');run.append(dict(id='run'+str(i),runCode='迎え A便' if i==1 else '帰り A便',serviceType=ty,routeGroupCode='A',serviceDate=d,scheduledStartAt=t(h1),scheduledEndAt=t(h2),runStatus='planned',vehicle=v,assignments=[dict(staffId='s1',duty='driver',staff=s)],stops=[stop],version=1));memst.append(dict(riderId='r1',riderName=r['fullName'],serviceType=ty,stopStatus='confirmed',plannedPickupAt=t(h1),plannedDropoffAt=t(h2),pickupLocationName=a['locationName'],dropoffLocationName=b['locationName'],runCode=run[-1]['runCode']))
+          F={'/v1/dashboard/today':dict(dashboard=dict(serviceDate=d,runCount=2,riderStopCount=2,pendingChangeRequestCount=1,openIncidentCount=0,emergencyIncidentCount=0,runs=run)),'/v1/riders':dict(riders=[r],count=1),'/v1/guardians':dict(guardians=[g]),'/v1/guardian-rider-links':dict(links=[dict(id='gl1',guardianId='g1',riderId='r1',relationship='family',canViewSchedule=True,canRequestChange=True,isActive=True)]),'/v1/regular-schedules':dict(regularSchedules=[dict(id='sch1',riderId='r1',dayOfWeek=1,serviceType='pickup',scheduledPickupTime='08:30',scheduledDropoffTime='09:00',pickupLocationId='l1',dropoffLocationId='l2',effectiveFrom=d,isActive=True,routeGroupCode='A',rider=r,pickupLocation=l[0],dropoffLocation=l[1])]),'/v1/locations':dict(locations=l),'/v1/staff':dict(staff=[s]),'/v1/vehicles':dict(vehicles=[v]),'/v1/change-requests':dict(changeRequests=ch),'/v1/reservations':dict(reservations=res,count=3),'/v1/contact-hub':dict(contacts=[dict(id='c1',sourceChannel='phone',customerName='架空家族 A',subject='送迎時間の確認（架空）',summary='送迎時間の確認（架空）',status='new',createdAt=t('08:00'))]),'/v1/settings':dict(settings=dict(scheduleStepMinutes=30,businessStartTime='07:00',businessEndTime='20:00',changeDeadlineTime='17:00',sameDayChangeAllowed=True)), '/v1/runs':dict(runs=run), '/v1/member/home':dict(serviceDate=d,member=g,riders=[r],schedules=[],stops=memst,reservations=res[:2],reservationLocations=l,changeRequests=ch)}
+          role=dict(token='capture-fixture-no-auth',role='admin',loginMode='staff',facility=fac);sessions={'dpro_clinic_shuttle_session_v1':role,'dpro_clinic_shuttle_session_v1_staff':dict(role,role='driver',staff=s),'dpro_clinic_shuttle_member_session_v1':dict(token=role['token'],member=g,facility=fac,demo=True)}
+          script='''(()=>{const F=FIXTURE;for(const [k,v] of Object.entries(SESSIONS))sessionStorage.setItem(k,JSON.stringify(v));window.captureLog=[];const of=window.fetch.bind(window);window.fetch=async(input,init={})=>{const u=new URL(typeof input==='string'?input:input.url||input.href,location.href);const method=(init.method||input.method||'GET').toUpperCase();if(u.origin==='https://dpro-clinic-shuttle-line-api.dpromstk2000.workers.dev'&&u.pathname.startsWith('/v1/')){window.captureLog.push({method,path:u.pathname,known:!!F[u.pathname]});if(method!=='GET'||!F[u.pathname])throw Error('blocked fixture request');const payload=structuredClone(F[u.pathname]);if(u.pathname==='/v1/reservations'&&u.searchParams.get('serviceDate')!==DATE)payload.reservations=[];return new Response(JSON.stringify({ok:true,...payload}),{status:200,headers:{'Content-Type':'application/json'}})}return of(input,init)};})();'''
+          for k,val in [('FIXTURE',F),('SESSIONS',sessions),('DATE',d)]:script=script.replace(k,json.dumps(val,ensure_ascii=False))
+
+          PINNED="a4c0287e99f896dcae757e011db1b71e357eddff"
+          actual=subprocess.check_output(['git','-C',str(S),'rev-parse','HEAD'],text=True).strip()
+          assert actual==PINNED, actual
+          log={'fixed_source_sha':actual,'branch_sha':os.environ.get('GITHUB_SHA'),'branch':os.environ.get('GITHUB_REF_NAME'),'run_id':os.environ.get('GITHUB_RUN_ID'),'job':os.environ.get('GITHUB_JOB'),'run_attempt':os.environ.get('GITHUB_RUN_ATTEMPT'),'date_jst':d,'origin':'https://clinic-capture.invalid','network_forwarded':0,'network_blocked':[],'page_errors':[],'captures':[],'mock_reads':[],'source_files':{},'mode':'Original HTML/JS/CSS at pinned commit; synthetic in-memory session; mock GET only; no real authentication, reservation, changes, LINE or writes.'}
+          for f in sorted(S.glob('*')):
+           if f.is_file() and f.suffix in ('.html','.js','.css'):
+            log['source_files'][f.name]={'sha256':hashlib.sha256(f.read_bytes()).hexdigest(),'blob_sha':hashlib.sha1(b'blob '+str(f.stat().st_size).encode()+b'\0'+f.read_bytes()).hexdigest()}
+          ERRORS=['通信エラー','取得できませんでした','読み込みに失敗','設定を読み込めません','患者不明','送迎予定を確認しています','ご家族用画面を準備しています']
+          def now():return datetime.datetime.now(datetime.timezone.utc).isoformat()
+          def failure(name,e):
+           log['captures'].append({'name':name+'.png','status':'FAIL','error':str(e)[:500],'utc':now()});print('FAIL',name,str(e)[:200],flush=True)
+          with sync_playwright() as p:
+           b=p.chromium.launch(headless=True)
+           def context(w,h,role_name='admin'):
+            c=b.new_context(viewport={'width':w,'height':h},device_scale_factor=1,service_workers='block')
+            rs=script
+            if role_name=='reception':rs=rs.replace('"role": "admin"','"role": "reception"')
+            c.add_init_script(rs)
+            def route(rt):
+             u=urlparse(rt.request.url); f=(S/u.path.lstrip('/')).resolve()
+             if rt.request.method=='GET' and u.scheme=='https' and u.netloc=='clinic-capture.invalid' and f.parent==S and f.suffix in ('.html','.js','.css') and f.is_file():
+              rt.fulfill(body=f.read_bytes(),content_type=mimetypes.guess_type(str(f))[0] or 'application/octet-stream')
+             else:
+              log['network_blocked'].append({'method':rt.request.method,'host':u.netloc,'path':u.path,'utc':now()});rt.abort()
+            c.route('**/*',route)
+            pg=c.new_page();pg.set_default_timeout(7000);pg.on('pageerror',lambda e:log['page_errors'].append({'role':role_name,'error':str(e),'utc':now()}));return c,pg
+           def go(pg,f):
+            pg.goto('https://clinic-capture.invalid/'+f,wait_until='domcontentloaded');pg.wait_for_timeout(350)
+           def click(pg,sel):
+            pg.locator(sel).first.click();pg.wait_for_timeout(250)
+           def nav(pg,k):
+            click(pg,f'[data-section="{k}"]:visible');pg.locator('#main-content').wait_for(state='visible');pg.wait_for_timeout(250)
+           def snap(pg,name,role_name,sel,expected):
+            try:
+             loc=pg.locator(sel).first;loc.wait_for(state='visible');pg.wait_for_timeout(250);txt=loc.inner_text()
+             for item in expected:assert item in txt,'expected text missing: '+item
+             assert not any(x in txt for x in ERRORS),'visible error or incomplete data'
+             assert not pg.locator('body').inner_text().startswith('通信エラー'),'body error'
+             f=O/(name+'.png');loc.screenshot(path=str(f),animations='disabled',timeout=10000)
+             with Image.open(f) as im:dim=list(im.size)
+             log['captures'].append({'name':f.name,'status':'PASS','source_page':urlparse(pg.url).path.lstrip('/'),'role':role_name,'selector':sel,'expected':expected,'viewport':pg.viewport_size,'dimensions':dim,'sha256':hashlib.sha256(f.read_bytes()).hexdigest(),'utc':now(),'fixture':'synthetic session; mock GET only; no write; no external forwarding'});print('PASS',name,dim,flush=True)
+            except Exception as e:failure(name,e)
+           def close(c,pg):
+            try:log['mock_reads']+=pg.evaluate('window.captureLog || []')
+            finally:c.close()
+           # PC: each section from original navigation; open forms but NEVER submit.
+           for k,expected in [('reservations',['予約一覧','架空患者 A','診療終了後']),('riders',['患者','架空患者 A']),('families',['家族','架空家族 A']),('schedules',['定期予定','架空患者 A']),('resources',['車両','架空車両 A']),('contacts',['受付','架空家族 A']),('settings',['運行・予約','30分']),('changes',['変更依頼','架空患者 A'])]:
+            c,pg=context(1440,1000)
+            try:
+             go(pg,'owner.html');nav(pg,k)
+             snap(pg,'owner-'+k,'管理者PC','#main-content',expected)
+             if k=='reservations':
+              click(pg,'[data-action="open-reservation-form"]');snap(pg,'owner-reservation-form','管理者PC','.modal-dialog',['送迎予約を登録','患者']);click(pg,'[data-modal-close]');click(pg,'[data-action="return-wait"]');snap(pg,'owner-return-wait','管理者PC','.panel:has(.panel-title:text-is("帰り便待ち"))',['帰り便待ち','架空患者 A'])
+             if k=='settings':
+              for tab,label in [('changes','変更受付'),('notifications','通知')]:
+               click(pg,f'[data-action="settings-tab"][data-tab="{tab}"]');snap(pg,'owner-settings-'+tab,'管理者PC','.settings-content',[label])
+            except Exception as e:failure('owner-'+k+'-navigation',e)
+            finally:close(c,pg)
+           c,pg=context(1440,1000)
+           try:
+            go(pg,'owner.html');click(pg,'[data-action="run-detail"]');snap(pg,'owner-assignment','管理者PC','.modal-dialog',['車両・担当割当','架空車両 A','架空患者 A'])
+           except Exception as e:failure('owner-assignment',e)
+           finally:close(c,pg)
+           c,pg=context(1024,900,'reception')
+           try:
+            go(pg,'owner-ipad.html');nav(pg,'reservations');snap(pg,'ipad-reservations','受付iPad','#main-content',['予約一覧','架空患者 A']);click(pg,'[data-action="open-reservation-form"]');snap(pg,'ipad-reservation-form','受付iPad','.modal-dialog',['送迎予約を登録','患者'])
+           except Exception as e:failure('ipad-reservations',e)
+           finally:close(c,pg)
+           c,pg=context(390,844,'driver')
+           try:
+            go(pg,'staff.html');snap(pg,'staff-outbound','運転員スマホ','.run-card:has-text("迎え A便")',['迎え A便','架空患者 A','車いす']);snap(pg,'staff-return','運転員スマホ','.run-card:has-text("帰り A便")',['帰り A便','架空患者 A']);click(pg,'[data-event-type="en_route"]');snap(pg,'staff-event','運転員スマホ','#event-dialog',['記録'])
+           except Exception as e:failure('staff-navigation',e)
+           finally:close(c,pg)
+           c,pg=context(390,844,'guardian')
+           try:
+            go(pg,'member.html');snap(pg,'member-home','患者・家族スマホ','.member-card:has(h2:text-is("送迎予定・運行状況"))',['送迎予定・運行状況','架空患者 A']);click(pg,'summary:has-text("送迎予約")');snap(pg,'member-reservation','患者・家族スマホ','details[open]:has(#member-reservation-form)',['送迎予約','患者']);click(pg,'summary:has-text("欠席・変更を連絡")');snap(pg,'member-change','患者・家族スマホ','details[open]:has(#member-change-form)',['欠席・変更を連絡','患者']);snap(pg,'member-change-status','患者・家族スマホ','.member-card:has(h2:text-is("変更依頼の状況"))',['変更依頼の状況','時間変更'])
+           except Exception as e:failure('member-navigation',e)
+           finally:close(c,pg)
+           b.close()
+          log['unexpected_mock_requests']=[x for x in log['mock_reads'] if x['method']!='GET' or not x['known']]
+          log['non_get_blocked']=[x for x in log['network_blocked'] if x['method']!='GET']
+          log['pass_count']=sum(x['status']=='PASS' for x in log['captures']);log['fail_count']=sum(x['status']=='FAIL' for x in log['captures']);log['status']='PASS' if log['pass_count']>=20 and not (log['fail_count'] or log['page_errors'] or log['unexpected_mock_requests'] or log['non_get_blocked']) else 'HOLD'
+          (O/'CAPTURE_LOG.json').write_text(json.dumps(log,ensure_ascii=False,indent=2),encoding='utf-8')
+          print(json.dumps({k:log[k] for k in ['pass_count','fail_count','status','page_errors','unexpected_mock_requests','non_get_blocked']},ensure_ascii=False))
+          assert log['status']=='PASS','Capture QA incomplete; inspect evidence, never publish automatically'
+          PY_CAPTURE
+      - name: Upload only capture evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: clinic-shuttle-proposal-capture-evidence
+          path: capture-evidence/
+          if-no-files-found: error
+          retention-days: 14
